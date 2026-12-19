@@ -1,5 +1,3 @@
-from unittest import result
-
 import torch
 from torch import nn
 
@@ -52,17 +50,23 @@ class WeightedTrainer(DetectionTrainer):
             model.load(weights)
         return model
 
-model = YOLO("vis_epoch50_openvino_model")
+def main(model="yolov8n.pt"):
+    """Main function to train the YOLO model with weighted loss."""
+    model = YOLO(model)
 
-# model.train(data="coco8.yaml", epochs=10, trainer=WeightedTrainer)
-results = model.track(
-    source="media/12805671_3840_2160_60fps.mp4",
-    task="detect",
-    imgsz=640,
-    save=True,
-    conf=0.25,
-    persist=True,
-)
+    # model.train(data="coco8.yaml", epochs=10, trainer=WeightedTrainer)
+    results = model.track(
+        source="media/12805671_3840_2160_60fps.mp4",
+        task="detect",
+        imgsz=640,
+        save=True,
+        conf=0.25,
+        persist=True,
+    )
 
-for r in results:
-    pass
+    for r in results:
+        pass
+
+if __name__ == "__main__":
+    model_name = "vis_epoch50_openvino_model"
+    main(model=model_name)

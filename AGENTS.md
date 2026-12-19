@@ -6,6 +6,8 @@ description: Specialized development, testing, and optimization rules for the Vi
 
 This file defines mandatory engineering standards, development protocols, and testing procedures for the `VideoCV` project.
 
+Always read STATUS.md at the start of a session and update it (only in English) after significant changes or discovered bugs.
+
 ## 1. Stack & Technical Standards
 
 - **C++:** `CMAKE_CXX_STANDARD 23` (see `CMakeLists.txt`, GCC 13+), warnings `-Wall -Wextra`, OpenCV (`libopencv-dev`), `pybind11` (`pybind11_add_module`).
@@ -71,14 +73,19 @@ Before making any changes to C++ code or hot Python loops:
 
 ### Memory Checking (ASan) & Performance Regressions
 
-- **ASan (`TODO`):** `CMakeLists.txt` does not yet define an `ENABLE_ASAN` option. Do not invent nonexistent CMake presets; when leak/UB checks are needed in C++, propose adding `-DENABLE_ASAN=ON` (`-fsanitize=address,undefined -fno-omit-frame-pointer`) and running the test driver with `LD_PRELOAD=$(gcc -print-file-name=libasan.so)`.
-- **C++ / `tracker_ops` unit tests (`TODO`):** Until a dedicated test suite for `tracker_ops` exists, manually verify edge cases for changes to `FrameRingBuffer` / `FramePipeline` / `NumpyMat` (empty frame, read-only array, non-contiguous slice, ring wrap-around overwrite, refcount safety after `get_as_batch()`).
+- **ASan / UBSan:** `CMakeLists.txt` provides `-DENABLE_ASAN=ON` (`-fsanitize=address,undefined -fno-omit-frame-pointer`):
+  ```bash
+  cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DENABLE_ASAN=ON
+  cmake --build build-asan -j
+  ```
+  When running under ASan, preload both `libasan.so` and `libstdc++.so.6`, set `ASAN_OPTIONS=detect_leaks=0`, and run `Tracker/tests/test_tracker_ops.py` directly (importing `Tracker` triggers OpenVINO `ov::Core().available_devices`, which aborts under `libasan` without `libstdc++`). Note that an editable `scikit-build-core` `.pth` install in `.venv` takes precedence over `PYTHONPATH`, so install the ASan `.so` into `.venv` for verification and reinstall Release afterward.
+- **C++ / `tracker_ops` unit tests:** `Tracker/tests/test_tracker_ops.py` covers `FrameRingBuffer`, `FramePipeline`, `render_roi_zoom`, and `combine_and_annotate` (run via `unittest discover -s Tracker/tests -v`). Add regression tests there whenever changing C++ code or edge cases.
 - **Performance regressions:**
   - For YOLO models: `uv run --no-sync python -m model_benchmark.cli run model_benchmark/config.example.json --output model_benchmark_results` (monitor p95 latency and RAM).
-  - For C++ hot paths (`TODO`): a p50/p95/p99 latency jitter micro-benchmark is not yet implemented in the repository; measure ad-hoc with `time.perf_counter_ns()` after warmup when needed.
+  - For C++ hot paths: `uv run --no-sync python bench_tracker_ops.py` (reports mean / p50 / p95 / p99 latency jitter after warmup).
 
 ## 4. Constraints
 
 - **No unnecessary refactoring:** Do not rewrite or reformat code outside the scope of the current task.
 - **Public API stability:** Do not change signatures, class/method names, or behavior of the public Python API (`tracker_ops`, `Tracker`, `MavLinkCTRL`, `model_benchmark`) without prior user confirmation.
-- **Keep documentation up to date:** After significant changes to architecture, frame pipelines, build commands, or public APIs, always remind the user to update `docs/QUICKSTART.md` (and `README.md` / `tracker_ops.pyi` when affected).
+- **Keep documentation up to date:** After significant changes to architecture, frame pipelines, build commands, or public APIs, update `STATUS.md` (in English) and remind the user to update `docs/QUICKSTART.md` (and `README.md` / `tracker_ops.pyi` when affected).

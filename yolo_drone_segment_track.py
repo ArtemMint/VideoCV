@@ -2,7 +2,7 @@ import cv2
 
 from ultralytics import solutions, YOLO
 
-model_path = "models/vis_epoch50.pt"
+model_path = "models/vis_epoch50.pt"  # TODO add model to the models folder and change the path to it
 model_object = YOLO(model_path)
 model_object.export(
     format="openvino",

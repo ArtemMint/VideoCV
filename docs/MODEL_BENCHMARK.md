@@ -37,7 +37,7 @@ split automatically before inference if the local files are missing. You can
 also prepare it explicitly:
 
 ```bash
-python -m model_benchmark.cli prepare-visdrone
+uv run --no-sync python -m model_benchmark.cli prepare-visdrone
 ```
 
 This downloads only the VisDrone2019-DET validation archive (about 82 MB),
@@ -74,7 +74,7 @@ datasets/VisDrone-MOT/<sequence>/gt/gt.txt
 Prepare the official VisDrone-MOT validation split (about 1.48 GB):
 
 ```bash
-python -m model_benchmark.cli prepare-visdrone-mot
+uv run --no-sync python -m model_benchmark.cli prepare-visdrone-mot
 ```
 
 The command downloads the official archive and extracts it to
@@ -84,7 +84,7 @@ the `VisDrone2019-MOT-val.zip` valset from the official
 in a browser, then pass the archive path to the same command:
 
 ```bash
-python -m model_benchmark.cli prepare-visdrone-mot \
+uv run --no-sync python -m model_benchmark.cli prepare-visdrone-mot \
   --archive ~/Downloads/VisDrone2019-MOT-val.zip
 ```
 
@@ -117,21 +117,17 @@ benchmark submissions.
 
 ## Run one or more models
 
-The comparison config includes local COCO-pretrained Nano weights and their
-ONNX and OpenVINO exports: YOLOv8n and YOLO26n, for six runs total.
-All runs explicitly use CPU so backend comparisons do not silently compare GPU
-PyTorch with CPU ONNX/OpenVINO. Override `device` consistently if you want to
-compare another supported device. YOLO27 has no downloadable weights yet, so
-YOLO26n is the third model family. The original weights are official Ultralytics
-release assets; Ultralytics models are distributed under AGPL-3.0 or a
-commercial license.
-
-The comparison config uses COCO8 explicitly because these weights use COCO
-class IDs. To validate a VisDrone-trained model with the default dataset, run
-the single-model config:
+The single-model example (`model_benchmark/config.example.json`) evaluates the
+included VisDrone-trained `models/yolo26n_visdrone_openvino_model` against
+`datasets/visdrone-val.yaml`. The multi-model comparison example
+(`model_benchmark/config.multi.example.json`) compares the included VisDrone
+OpenVINO export (`models/yolo26n_visdrone_openvino_model`) against its PyTorch
+checkpoint (`models/yolo26n_visdrone.pt`) on `datasets/visdrone-val.yaml` with
+`device: "auto"`. For a strict same-hardware comparison across backends, set
+the same explicit `device` (for example `"cpu"`) on every run.
 
 ```bash
-python -m model_benchmark.cli run model_benchmark/config.example.json \
+uv run --no-sync python -m model_benchmark.cli run model_benchmark/config.example.json \
   --output model_benchmark_results
 ```
 
@@ -139,19 +135,21 @@ To evaluate detection and tracking on the prepared VisDrone-MOT validation
 set, run its example configuration:
 
 ```bash
-python -m model_benchmark.cli run \
+uv run --no-sync python -m model_benchmark.cli run \
   model_benchmark/config.visdrone-mot.example.json \
   --output model_benchmark_results
 ```
 
-Run the COCO model/format comparison config:
+Run the multi-model format comparison config:
 
 ```bash
-python -m model_benchmark.cli run model_benchmark/config.multi.example.json \
+uv run --no-sync python -m model_benchmark.cli run model_benchmark/config.multi.example.json \
   --output model_benchmark_results
 ```
 
-The first COCO comparison run may download Ultralytics' COCO8 dataset. The
+If you also compare COCO-pretrained models (e.g. `yolov8n.pt`, `yolo26n.pt`),
+set `"dataset": "coco8.yaml"` (or another COCO-labeled dataset) explicitly so
+their class IDs match. The
 project dependencies are managed via `uv` in [pyproject.toml](../pyproject.toml)
 and locked in `uv.lock` (legacy `requirements.txt` is kept for reference).
 Install the optional inference backends (ONNX and OpenVINO) with:
@@ -215,7 +213,7 @@ CLI overrides can set common repeat counts and acceptance limits across all
 runs in a config:
 
 ```bash
-python -m model_benchmark.cli run model_benchmark/config.multi.example.json \
+uv run --no-sync python -m model_benchmark.cli run model_benchmark/config.multi.example.json \
   --repeats 5 --warmup-iterations 10 --inference-iterations 30 \
   --min-map50-95 0.25 --max-latency-ms 40 --max-memory-mb 1500 \
   --max-gpu-memory-mb 1000
@@ -311,5 +309,5 @@ Recommended next steps:
 ## Tests
 
 ```bash
-python -m unittest discover -s model_benchmark/tests -v
+uv run --no-sync python -m unittest discover -s model_benchmark/tests -v
 ```

@@ -2,8 +2,11 @@ cmake_minimum_required(VERSION 3.18)
 project(tracker_ops CXX)
 
 set(CMAKE_CXX_STANDARD 23)
-set(CMAKE_BUILD_TYPE Debug)
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -g -O0")
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
 
 find_package(OpenCV REQUIRED)
 
@@ -34,6 +37,12 @@ file(GLOB_RECURSE SOURCES
 )
 
 pybind11_add_module(tracker_ops ${SOURCES})
+target_compile_options(tracker_ops PRIVATE
+    -Wall -Wextra
+    $<$<CONFIG:Release>:-O3>
+    $<$<CONFIG:RelWithDebInfo>:-O2 -g>
+    $<$<CONFIG:Debug>:-O0 -g>
+)
 target_include_directories(tracker_ops PRIVATE ${CMAKE_SOURCE_DIR}/cpp/include)
 target_link_libraries(tracker_ops PRIVATE ${OpenCV_LIBS})
 install(TARGETS tracker_ops LIBRARY DESTINATION .)

@@ -1,28 +1,35 @@
 #pragma once
 
-#include <opencv2/opencv.hpp>
-#include <pybind11/numpy.h>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <mutex>
+#include <vector>
+
+#include <opencv2/core.hpp>
+#include <pybind11/numpy.h>
 
 namespace py = pybind11;
 
 class FrameRingBuffer
 {
   private:
+    const std::size_t m_capacity{30};
+
+    alignas(64) mutable std::mutex m_mutex;
     std::vector<cv::Mat> m_buffer{};
-    std::size_t m_capacity{30};
+    std::vector<cv::Mat> m_pool{};
     std::size_t m_head{0};
-    std::size_t m_size{0};
-    mutable std::mutex m_mutex;
+    std::atomic<std::size_t> m_size{0};
 
   public:
-    FrameRingBuffer(std::size_t capacity = 30);
+    explicit FrameRingBuffer(std::size_t capacity = 30);
 
-    void push(const py::array_t<std::uint8_t, py::array::c_style | py::array::forcecast>& frame);
+    void push(const py::array_t<std::uint8_t>& frame);
 
     py::list getAsBatch() const;
 
-    std::size_t getCapacity() const;
-    std::size_t getSize() const;
+    std::size_t getCapacity() const noexcept;
+    std::size_t getSize() const noexcept;
     void clear();
 };

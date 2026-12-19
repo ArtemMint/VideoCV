@@ -1,8 +1,9 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
-#include <vector>
+#include <memory>
 
 #include <opencv2/core.hpp>
 #include <pybind11/numpy.h>
@@ -12,13 +13,21 @@ namespace py = pybind11;
 
 namespace NumpyMat
 {
-inline cv::Mat numpyToMat(const py::array_t<std::uint8_t>& input)
+inline cv::Mat numpyToMat(const py::array_t<std::uint8_t>& input, bool require_writeable = false)
 {
-    const py::buffer_info buffer = input.request();
+    // require_writeable=true перевірить PyBUF_WRITABLE і кине ValueError для read-only масиву
+    const py::buffer_info buffer = input.request(require_writeable);
 
     if (buffer.ndim != 2 && buffer.ndim != 3)
     {
         throw py::value_error("Expected a 2D grayscale or 3D color uint8 NumPy array");
+    }
+
+    const py::ssize_t rows = buffer.shape[0];
+    const py::ssize_t cols = buffer.shape[1];
+    if (rows == 0 || cols == 0)
+    {
+        return cv::Mat{};
     }
 
     const int channels = buffer.ndim == 3 ? static_cast<int>(buffer.shape[2]) : 1;
@@ -27,10 +36,18 @@ inline cv::Mat numpyToMat(const py::array_t<std::uint8_t>& input)
         throw py::value_error("Expected 1, 3, or 4 channels");
     }
 
+    const py::ssize_t elem_size = static_cast<py::ssize_t>(channels);
+    if (buffer.strides[0] < cols * elem_size ||
+        buffer.strides[1] != elem_size ||
+        (buffer.ndim == 3 && buffer.strides[2] != 1))
+    {
+        throw py::value_error("Expected a row-major uint8 NumPy array with contiguous pixels/channels");
+    }
+
     const int type = CV_MAKETYPE(CV_8U, channels);
     return cv::Mat(
-        static_cast<int>(buffer.shape[0]),
-        static_cast<int>(buffer.shape[1]),
+        static_cast<int>(rows),
+        static_cast<int>(cols),
         type,
         buffer.ptr,
         static_cast<std::size_t>(buffer.strides[0]));
@@ -42,40 +59,32 @@ inline py::array_t<std::uint8_t> matToNumpy(const cv::Mat& mat)
     {
         throw py::value_error("Cannot convert an empty cv::Mat");
     }
+    if (mat.depth() != CV_8U)
+    {
+        throw py::value_error("Expected a CV_8U cv::Mat");
+    }
 
-    // Якщо mat володіє пам'яттю (mat.u != nullptr), робимо поверхневу копію.
-    // Якщо не володіє (наприклад, це був view/crop чи сторонній буфер) — робимо .clone()
-    cv::Mat* mat_owner = mat.u ? new cv::Mat(mat) : new cv::Mat(mat.clone());
+    auto mat_owner = std::make_unique<cv::Mat>(mat.u ? mat : mat.clone());
+    cv::Mat* raw_ptr = mat_owner.get();
 
-    py::capsule owner(mat_owner, [](void* pointer)
+    py::capsule owner(mat_owner.release(), [](void* pointer)
                       { delete static_cast<cv::Mat*>(pointer); });
 
-    if (mat_owner->channels() == 1)
+    if (raw_ptr->channels() == 1)
     {
-        return py::array_t<std::uint8_t>(
-            {mat_owner->rows, mat_owner->cols},
-            {static_cast<std::size_t>(mat_owner->step[0]), static_cast<std::size_t>(mat_owner->elemSize1())},
-            mat_owner->data,
-            owner);
-    }
-    if (mat.channels() == 1)
-    {
-        return py::array_t<std::uint8_t>(
-            {mat.rows, mat.cols},
-            {static_cast<std::size_t>(mat.step[0]), static_cast<std::size_t>(mat.elemSize1())},
-            mat.data,
-            owner);
+        const std::array<py::ssize_t, 2> shape{raw_ptr->rows, raw_ptr->cols};
+        const std::array<py::ssize_t, 2> strides{
+            static_cast<py::ssize_t>(raw_ptr->step[0]),
+            static_cast<py::ssize_t>(raw_ptr->elemSize1())};
+        return py::array_t<std::uint8_t>(shape, strides, raw_ptr->data, owner);
     }
 
-    std::vector<py::ssize_t> shape{
-        mat.rows,
-        mat.cols,
-        mat.channels()};
-    std::vector<py::ssize_t> strides{
-        static_cast<py::ssize_t>(mat.step[0]),
-        static_cast<py::ssize_t>(mat.elemSize()),
-        static_cast<py::ssize_t>(mat.elemSize1())};
+    const std::array<py::ssize_t, 3> shape{raw_ptr->rows, raw_ptr->cols, raw_ptr->channels()};
+    const std::array<py::ssize_t, 3> strides{
+        static_cast<py::ssize_t>(raw_ptr->step[0]),
+        static_cast<py::ssize_t>(raw_ptr->elemSize()),
+        static_cast<py::ssize_t>(raw_ptr->elemSize1())};
 
-    return py::array_t<std::uint8_t>(shape, strides, mat.data, owner);
+    return py::array_t<std::uint8_t>(shape, strides, raw_ptr->data, owner);
 }
 } // namespace NumpyMat

@@ -4,6 +4,12 @@ import time
 
 from pymavlink import mavutil
 
+# MAVLink type_mask bits (1 = ignore field): position-only vs velocity-only control.
+_POS_TARGET_MASK = 0b110111111000
+_VEL_TARGET_MASK = 0b0000111111000111
+# ArduPilot EKF_STATUS_REPORT readiness threshold (attitude + velocity + pos_horiz/pos_vert bits set).
+_EKF_READY_FLAGS = 448
+
 
 class DroneController:
     """MAVLink drone controller for ArduPilot SITL / real vehicles."""
@@ -176,8 +182,7 @@ class DroneController:
         # Additional check for EKF status to ensure the drone's state estimation is reliable
         while True:
             msg = self.drone.recv_match(type='EKF_STATUS_REPORT', blocking=True, timeout=5.0)
-            # Check if the EKF flags indicate a good state estimation (flags >= 448 means EKF is ready for flight)
-            if msg is not None and msg.flags >= 448:
+            if msg is not None and msg.flags >= _EKF_READY_FLAGS:
                 print("EKF ready for flight.")
                 break
 
@@ -296,7 +301,7 @@ class DroneController:
         self.drone.mav.set_position_target_global_int_send(
             0, self.drone.target_system, self.drone.target_component,
             mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
-            0b110111111000,
+            _POS_TARGET_MASK,
             int(lat * 1e7), int(lon * 1e7), alt,
             0, 0, 0, 0, 0, 0, 0, 0
         )
@@ -337,10 +342,10 @@ class DroneController:
             self.drone.target_system,
             self.drone.target_component,
             mavutil.mavlink.MAV_FRAME_BODY_NED,
-            0b0000111111000111,  # маска — тільки velocity
-            0, 0, 0,  # position (ігнорується)
+            _VEL_TARGET_MASK,
+            0, 0, 0,  # position (ignored)
             vx, vy, vz,  # velocity
-            0, 0, 0,  # acceleration (ігнорується)
+            0, 0, 0,  # acceleration (ignored)
             0, 0  # yaw, yaw_rate
         )
 

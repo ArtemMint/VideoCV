@@ -24,6 +24,7 @@ py::array_t<uint8_t> combine_and_annotate(
 
     cv::Mat combined;
     {
+        // Release GIL for OpenCV allocation/copy/drawing; re-acquire before matToNumpy().
         py::gil_scoped_release release;
 
         combined.create(frame1.rows, frame1.cols + frame2.cols, frame1.type());
@@ -57,6 +58,7 @@ py::array_t<uint8_t> render_roi_zoom(
     bool found = false;
     int crop_x1 = 0, crop_y1 = 0, crop_x2 = 0, crop_y2 = 0;
 
+    // Extract track coordinates while holding the GIL; py::object must not be touched after release.
     if (selected_track_id >= 0 && !tracks_list.empty())
     {
         for (const auto& item : tracks_list)
@@ -84,6 +86,7 @@ py::array_t<uint8_t> render_roi_zoom(
 
     cv::Mat output;
     {
+        // Release GIL for clone/resize/drawing; re-acquire before wrapping output in matToNumpy().
         py::gil_scoped_release release;
         output = frame.clone();
 

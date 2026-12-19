@@ -94,6 +94,7 @@ class _ResourceSampler:
         tree_rss = 0
         for process in processes:
             try:
+                # Track per-PID CPU deltas so short-lived child workers are neither lost nor double-counted.
                 cpu_seconds = sum(process.cpu_times()[:2])
                 previous = self._last_cpu_by_pid.get(
                     process.pid,
@@ -210,6 +211,7 @@ class _GpuSampler:
             self._thread.start()
         except Exception as exc:
             self.unavailable_reason = "{}: {}".format(type(exc).__name__, exc)
+            # Shut down NVML on partial init failure so the handle does not leak across benchmark runs.
             if self._nvml is not None:
                 try:
                     self._nvml.nvmlShutdown()

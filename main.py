@@ -15,7 +15,7 @@ TARGET_AREA = 0.8
 
 pid_x = PID(kp=0.005, ki=0.0001, kd=0.001, limit=1.0)
 pid_y = PID(kp=0.005, ki=0.0001, kd=0.001, limit=1.0)
-pid_z = PID(kp=2, ki=0.0001, kd=0.5, limit=3.0)  #
+pid_z = PID(kp=2, ki=0.0001, kd=0.5, limit=3.0)
 
 
 def control_loop(drone: DroneController, tracker: CameraTracker):
@@ -44,15 +44,15 @@ def control_loop(drone: DroneController, tracker: CameraTracker):
 
             vx, vy, vz = 0.0, 0.0, 0.0
 
-            # бічне зміщення → vy
+            # Lateral offset maps to body-right velocity (vy).
             if abs(error_x) > DEAD_ZONE:
                 vy = pid_x.compute(error_x, dt=dt)
 
-            # вертикальне зміщення → vz (NED: негативне = вгору)
+            # Vertical offset maps to NED down velocity (vz; negative = climb).
             if abs(error_y) > DEAD_ZONE:
                 vz = pid_y.compute(error_y, dt=dt)
 
-            # рух до цілі → vx, тільки коли ціль в центрі
+            # Advance forward (vx) only after the target is centered within the dead zone.
             if abs(error_x) < DEAD_ZONE and abs(error_y) < DEAD_ZONE:
                 if abs(error_z) > 0.02:
                     vx = pid_z.compute(error_z, dt=dt)

@@ -46,6 +46,7 @@ class FramePipeline
 
     void process(py::array_t<std::uint8_t>& frame)
     {
+        // Request writeable buffer because cv::rectangle draws directly into caller's NumPy memory.
         cv::Mat curr = NumpyMat::numpyToMat(frame, /*require_writeable=*/true);
         if (curr.empty())
         {
@@ -56,6 +57,7 @@ class FramePipeline
             throw std::invalid_argument("FramePipeline expects a 3-channel BGR frame");
         }
 
+        // Release GIL after validation so OpenCV work does not stall other Python threads.
         py::gil_scoped_release release;
 
         constexpr int kernel_size = 3;

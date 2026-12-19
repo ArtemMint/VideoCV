@@ -15,7 +15,7 @@ namespace NumpyMat
 {
 inline cv::Mat numpyToMat(const py::array_t<std::uint8_t>& input, bool require_writeable = false)
 {
-    // require_writeable=true перевірить PyBUF_WRITABLE і кине ValueError для read-only масиву
+    // require_writeable=true enforces PyBUF_WRITABLE so in-place ops fail fast on read-only arrays.
     const py::buffer_info buffer = input.request(require_writeable);
 
     if (buffer.ndim != 2 && buffer.ndim != 3)
@@ -36,6 +36,7 @@ inline cv::Mat numpyToMat(const py::array_t<std::uint8_t>& input, bool require_w
         throw py::value_error("Expected 1, 3, or 4 channels");
     }
 
+    // Allow padded row strides (strides[0] >= row bytes) while requiring contiguous pixels/channels.
     const py::ssize_t elem_size = static_cast<py::ssize_t>(channels);
     if (buffer.strides[0] < cols * elem_size ||
         buffer.strides[1] != elem_size ||
@@ -44,6 +45,7 @@ inline cv::Mat numpyToMat(const py::array_t<std::uint8_t>& input, bool require_w
         throw py::value_error("Expected a row-major uint8 NumPy array with contiguous pixels/channels");
     }
 
+    // Non-owning view (mat.u == nullptr) backed by NumPy memory; must not outlive `input`.
     const int type = CV_MAKETYPE(CV_8U, channels);
     return cv::Mat(
         static_cast<int>(rows),
@@ -64,9 +66,11 @@ inline py::array_t<std::uint8_t> matToNumpy(const cv::Mat& mat)
         throw py::value_error("Expected a CV_8U cv::Mat");
     }
 
+    // Share OpenCV's UMatData refcount zero-copy when owned; clone only non-owning views (mat.u == nullptr).
     auto mat_owner = std::make_unique<cv::Mat>(mat.u ? mat : mat.clone());
     cv::Mat* raw_ptr = mat_owner.get();
 
+    // Capsule keeps the cv::Mat header (and its UMatData refcount) alive until Python frees the ndarray.
     py::capsule owner(mat_owner.release(), [](void* pointer)
                       { delete static_cast<cv::Mat*>(pointer); });
 

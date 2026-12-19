@@ -16,10 +16,12 @@ class FrameRingBuffer
   private:
     const std::size_t m_capacity{30};
 
+    // Align mutex to a cache line to avoid false sharing with adjacent metadata/atomics.
     alignas(64) mutable std::mutex m_mutex;
     std::vector<cv::Mat> m_buffer{};
     std::vector<cv::Mat> m_pool{};
     std::size_t m_head{0};
+    // Atomic for lock-free getSize(); mutations always happen under m_mutex with release ordering.
     std::atomic<std::size_t> m_size{0};
 
   public:

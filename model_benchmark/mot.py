@@ -171,6 +171,8 @@ def _maximum_weight_assignment(
     weights: Sequence[Sequence[float]],
 ) -> List[Tuple[int, int]]:
     """Return a maximum-weight one-to-one assignment for a rectangular matrix."""
+    # Pure-Python Hungarian algorithm to avoid a scipy dependency in lightweight CI/runtime envs;
+    # pads rectangular matrices to square with 0-cost dummies and negates weights to minimize cost.
     row_count = len(weights)
     column_count = len(weights[0]) if row_count else 0
     size = max(row_count, column_count)

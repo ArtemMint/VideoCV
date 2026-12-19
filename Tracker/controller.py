@@ -523,6 +523,17 @@ class CameraTracker:
         self.stop()
 
     @staticmethod
+    def _update_ema_fps(current_fps: float, last_ts: float | None, now: float) -> float:
+        """Update exponentially smoothed FPS (alpha=0.2) from monotonic timestamps."""
+        if last_ts is None:
+            return current_fps
+        dt = now - last_ts
+        if dt <= 0:
+            return current_fps
+        inst_fps = 1.0 / dt
+        return inst_fps if current_fps == 0.0 else 0.8 * current_fps + 0.2 * inst_fps
+
+    @staticmethod
     def _annotate_tracks(
         frame: np.ndarray,
         tracks: Sequence[tuple[int, int, int, int, str, float, int]],
@@ -564,6 +575,7 @@ class CameraTracker:
             frame_to_process = None
             with self.frame_lock:
                 if self._latest_frame is not None and self._frame_seq != last_processed_seq:
+                    # Copy under frame_lock so inference runs lock-free without stalling GStreamer ingest.
                     frame_to_process = self._latest_frame.copy()
                     last_processed_seq = self._frame_seq
 
@@ -604,13 +616,7 @@ class CameraTracker:
                 now = time.monotonic()
                 with self._stats_lock:
                     self._frames_inferred += 1
-                    if self._last_infer_ts is not None:
-                        dt = now - self._last_infer_ts
-                        if dt > 0:
-                            inst_fps = 1.0 / dt
-                            self._infer_fps = (
-                                inst_fps if self._infer_fps == 0.0 else 0.8 * self._infer_fps + 0.2 * inst_fps
-                            )
+                    self._infer_fps = self._update_ema_fps(self._infer_fps, self._last_infer_ts, now)
                     self._last_infer_ts = now
 
             except Exception as err:
@@ -649,6 +655,7 @@ class CameraTracker:
                 )
                 return Gst.FlowReturn.ERROR
 
+            # Copy before buf.unmap(): map_info.data points to GStreamer memory that becomes invalid after unmap.
             raw_frame = np.frombuffer(map_info.data[:expected_size], dtype=np.uint8)
             frame = raw_frame.reshape((height, width, 3)).copy()
         finally:
@@ -661,13 +668,7 @@ class CameraTracker:
         now = time.monotonic()
         with self._stats_lock:
             self._frames_ingested += 1
-            if self._last_ingest_ts is not None:
-                dt = now - self._last_ingest_ts
-                if dt > 0:
-                    inst_fps = 1.0 / dt
-                    self._ingest_fps = (
-                        inst_fps if self._ingest_fps == 0.0 else 0.8 * self._ingest_fps + 0.2 * inst_fps
-                    )
+            self._ingest_fps = self._update_ema_fps(self._ingest_fps, self._last_ingest_ts, now)
             self._last_ingest_ts = now
 
         stream_frame = frame
@@ -687,6 +688,7 @@ class CameraTracker:
             )
 
         if self.src is not None:
+            # appsrc expects tightly packed row-major BGR bytes; materialize non-contiguous slices first.
             if not stream_frame.flags["C_CONTIGUOUS"]:
                 stream_frame = np.ascontiguousarray(stream_frame)
             out_buf = Gst.Buffer.new_wrapped(stream_frame.tobytes())

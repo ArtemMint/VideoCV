@@ -89,3 +89,13 @@ Before making any changes to C++ code or hot Python loops:
 - **No unnecessary refactoring:** Do not rewrite or reformat code outside the scope of the current task.
 - **Public API stability:** Do not change signatures, class/method names, or behavior of the public Python API (`tracker_ops`, `Tracker`, `MavLinkCTRL`, `model_benchmark`) without prior user confirmation.
 - **Keep documentation up to date:** After significant changes to architecture, frame pipelines, build commands, or public APIs, update `STATUS.md` (in English) and remind the user to update `docs/QUICKSTART.md` (and `README.md` / `tracker_ops.pyi` when affected).
+
+## 5. Simplicity & Explainability (C++23 / `pybind11` & Complex Python)
+
+- **Prefer simple, readable code:** Avoid clever template metaprogramming, over-engineered Python abstractions, or unnecessary indirection. Choose the simplest idiomatic C++23 or Python solution that preserves zero-copy behavior, thread safety, and predictable latency.
+- **No "black-box" edits:** Whenever you introduce or modify non-trivial logic — in C++ (buffer ownership/lifetime, `py::array_t` / `cv::Mat` views, `py::gil_scoped_release`, atomics/mutexes, ring buffer indexing) or in complex Python (cross-thread state/locking, GStreamer callbacks and buffer views, in-place NumPy mutations, OpenVINO/GStreamer init order, MAVLink control/wait loops) — **do not just edit silently**. Briefly explain in 3–4 bullet points:
+  1. What invariant it maintains and why this approach is needed.
+  2. Where a hidden copy, dangling reference, or race condition could happen (and how it is prevented).
+  3. Any simpler alternative you considered and why it wasn't chosen.
+- **Comment the *why*, not the *what*:** Leave a concise 1–2 line inline comment on non-obvious lifetime, GIL, memory-ordering, locking, or initialization-order decisions so they remain clear after a break.
+- **Pause before big refactors:** If a fix requires changing public Python APIs or restructuring core modules, propose the minimal plan first and wait for confirmation.

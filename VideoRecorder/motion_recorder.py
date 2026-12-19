@@ -150,6 +150,7 @@ class MotionRecorder:
                 except queue.Empty:
                     break
 
+            # Snapshot and clear pre-event frames before starting the worker so history precedes live frames.
             pre_frames = self._get_pre_event_frames()
             self._worker_thread = threading.Thread(
                 target=self._record_worker,
@@ -178,6 +179,7 @@ class MotionRecorder:
             self.start_recording()
         if self.is_recording:
             try:
+                # Copy before enqueuing so caller-side in-place mutations cannot corrupt queued frames.
                 self.frame_queue.put_nowait(frame.copy())
             except queue.Full:
                 logger.debug("MotionRecorder frame queue full; dropping frame.")

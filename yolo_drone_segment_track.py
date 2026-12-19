@@ -23,7 +23,8 @@ assert cap.isOpened(), "Error reading video file"
 
 # Video writer
 w, h, fps = (int(cap.get(x)) for x in (cv2.CAP_PROP_FRAME_WIDTH, cv2.CAP_PROP_FRAME_HEIGHT, cv2.CAP_PROP_FPS))
-video_writer = cv2.VideoWriter("instance-segmentation.mp4", cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+out_w, out_h = max(1, int(w / 3)), max(1, int(h / 3))
+video_writer = cv2.VideoWriter("instance-segmentation.mp4", cv2.VideoWriter_fourcc(*"mp4v"), fps or 30.0, (out_w, out_h))
 
 # Init InstanceSegmentation
 isegment = solutions.InstanceSegmentation(
@@ -38,7 +39,7 @@ while cap.isOpened():
         print("Video frame is empty or processing is complete.")
         break
 
-    im0 = cv2.resize(im0, (int(w/3), int(h/3)))
+    im0 = cv2.resize(im0, (out_w, out_h))
     results = isegment(im0)
     video_writer.write(results.plot_im)
 

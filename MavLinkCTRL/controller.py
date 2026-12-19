@@ -34,7 +34,10 @@ class DroneController:
             None
         """
         print(f"Waiting for mode {mode_name}...")
-        target_mode_id = self.drone.mode_mapping()[mode_name]
+        mapping = self.drone.mode_mapping() or {}
+        if mode_name not in mapping:
+            raise ValueError(f"Unknown mode: {mode_name}")
+        target_mode_id = mapping[mode_name]
         while True:
             msg = self.drone.recv_match(type='HEARTBEAT', blocking=True, timeout=5.0)
             if msg is None:
@@ -189,10 +192,11 @@ class DroneController:
         Returns:
             None
         """
-        if mode_name not in self.drone.mode_mapping():
+        mapping = self.drone.mode_mapping() or {}
+        if mode_name not in mapping:
             print(f"Unknown mode: {mode_name}")
             return
-        mode_id = self.drone.mode_mapping()[mode_name]
+        mode_id = mapping[mode_name]
         self.drone.mav.set_mode_send(
             self.drone.target_system,
             mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED,
@@ -365,6 +369,10 @@ class DroneController:
         Returns:
             None
         """
+        if not waypoints:
+            print("No waypoints provided for smart_patrol.")
+            return
+
         print(f"Patrolling through {len(waypoints)} waypoints with minimum battery threshold of {min_battery}%...")
 
         while True:

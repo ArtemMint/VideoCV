@@ -1,8 +1,5 @@
 import cv2
-import time
 import tracker_ops
-
-from Tracker.controller import InteractiveTracker
 
 DEFAULT_FPS = 30.0
 

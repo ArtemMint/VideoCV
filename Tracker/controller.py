@@ -144,7 +144,7 @@ def render_roi_zoom(
             pass
 
     output = frame.copy()
-    if selected_track_id < 0 or not tracks:
+    if selected_track_id < 0 or zoom_size <= 0 or not tracks:
         return output
 
     crop_coords = None
@@ -326,6 +326,7 @@ class CameraTracker:
         self.send_pipeline: Gst.Element = Gst.parse_launch(self.send_pipeline_desc)
         self.sink: Gst.Element | None = None
         self.src: Gst.Element | None = None
+        self._new_sample_handler_id: int | None = None
 
     @staticmethod
     def _build_capture_pipeline_desc(device: str | None, frame_size: tuple[int, int]) -> str:
@@ -472,10 +473,12 @@ class CameraTracker:
             f"INF:{stats.get('infer_fps', 0.0):.1f}",
             f"TRK:{stats.get('active_tracks', 0)}",
         ]
-        if "altitude" in telemetry:
-            parts.append(f"ALT:{telemetry['altitude']:.1f}m")
-        if "battery" in telemetry:
-            parts.append(f"BAT:{telemetry['battery']}%")
+        alt = telemetry.get("altitude")
+        if isinstance(alt, (int, float)):
+            parts.append(f"ALT:{alt:.1f}m")
+        bat = telemetry.get("battery")
+        if bat is not None:
+            parts.append(f"BAT:{bat}%")
 
         cv2.putText(
             output,
@@ -495,8 +498,8 @@ class CameraTracker:
         self.sink = self.capture_pipeline.get_by_name("sink")
         self.src = self.send_pipeline.get_by_name("src")
 
-        if self.sink is not None:
-            self.sink.connect("new-sample", self.on_new_sample)
+        if self.sink is not None and self._new_sample_handler_id is None:
+            self._new_sample_handler_id = self.sink.connect("new-sample", self.on_new_sample)
 
         self.capture_pipeline.set_state(Gst.State.PLAYING)
         self.send_pipeline.set_state(Gst.State.PLAYING)
@@ -505,6 +508,9 @@ class CameraTracker:
     def stop(self) -> None:
         """Stop GStreamer pipelines and release resources."""
         self.running = False
+        if self.sink is not None and self._new_sample_handler_id is not None:
+            self.sink.disconnect(self._new_sample_handler_id)
+            self._new_sample_handler_id = None
         if hasattr(self, "capture_pipeline") and self.capture_pipeline is not None:
             self.capture_pipeline.set_state(Gst.State.NULL)
         if hasattr(self, "send_pipeline") and self.send_pipeline is not None:

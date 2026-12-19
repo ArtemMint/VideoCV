@@ -88,6 +88,12 @@ class DroneControllerTests(unittest.TestCase):
         ctrl.send_drone_by_coords.assert_called_once_with(50.45, 30.52, 10.0, blocking=False)
         ctrl.rtl.assert_called_once()
 
+    def test_smart_patrol_empty_waypoints_returns_immediately(self) -> None:
+        ctrl, _ = self._make_controller()
+        ctrl.send_drone_by_coords = MagicMock()
+        ctrl.smart_patrol([], min_battery=30)
+        ctrl.send_drone_by_coords.assert_not_called()
+
     def test_arm_and_takeoff_calls_takeoff(self) -> None:
         ctrl, _ = self._make_controller()
         ctrl.set_mode = MagicMock()
@@ -109,6 +115,12 @@ class CameraTrackerHudAndStatsTests(unittest.TestCase):
         self.assertEqual(rendered.shape, frame.shape)
         self.assertFalse(np.array_equal(rendered[:30], frame[:30]))
         np.testing.assert_array_equal(rendered[30:], frame[30:])
+
+    def test_render_hud_handles_none_telemetry_values(self) -> None:
+        frame = np.zeros((240, 320, 3), dtype=np.uint8)
+        stats = {"ingest_fps": 0.0, "infer_fps": 0.0, "active_tracks": 0}
+        rendered = CameraTracker._render_hud(frame, stats, {"altitude": None, "battery": None})
+        self.assertEqual(rendered.shape, frame.shape)
 
     def test_get_stats_initial_values(self) -> None:
         tracker = CameraTracker(host="127.0.0.1", port=5000, show_hud=True)

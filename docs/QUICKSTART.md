@@ -61,6 +61,17 @@
 
 ## 3. Шпаргалка команд (Copy-Paste)
 
+### Налаштування Python-середовища (`uv`)
+
+```bash
+# Створити .venv на системному Python 3.12 (для GStreamer / python3-gi) та встановити залежності з uv.lock
+uv venv --system-site-packages --python /usr/bin/python3
+uv sync --extra backends --extra gpu
+
+# Якщо потрібні лише базові залежності без ONNX/OpenVINO/NVML:
+uv sync
+```
+
 ### Чистий білд C++-розширення (`tracker_ops`)
 
 ```bash
@@ -78,11 +89,11 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
 cmake --build build -j
 ```
 
-> **TODO (Debug + AddressSanitizer / ASan):** У `CMakeLists.txt` наразі **немає** опції/пресету для ASan (наприклад, `-DENABLE_ASAN=ON` із `-fsanitize=address,undefined -fno-omit-frame-pointer`). Після додавання цієї опції запуск Python із ASan-розширенням потребуватиме `LD_PRELOAD=$(gcc -print-file-name=libasan.so) .venv/bin/python ...`.
+> **TODO (Debug + AddressSanitizer / ASan):** У `CMakeLists.txt` наразі **немає** опції/пресету для ASan (наприклад, `-DENABLE_ASAN=ON` із `-fsanitize=address,undefined -fno-omit-frame-pointer`). Після додавання цієї опції запуск Python із ASan-розширенням потребуватиме `LD_PRELOAD=$(gcc -print-file-name=libasan.so) uv run --no-sync python ...`.
 
 ### Перезбірка та встановлення C++-розширення після правок
 
-> **Важливо:** сама команда `cmake --build build` оновлює лише `build/tracker_ops*.so`, але `.venv/bin/python` імпортує модуль із `.venv/lib/python3.12/site-packages/`. Після правок у `cpp/` потрібно також встановити `.so`:
+> **Важливо:** сама команда `cmake --build build` оновлює лише `build/tracker_ops*.so`, але `uv run` / `.venv/bin/python` імпортує модуль із `.venv/lib/python3.12/site-packages/`. Після правок у `cpp/` потрібно також встановити `.so`:
 
 ```bash
 # Варіант А (швидкий інкрементальний ребілд + інсталяція у .venv)
@@ -90,23 +101,23 @@ cmake --build build -j
 cmake --install build --prefix .venv/lib/python3.12/site-packages
 
 # Варіант Б (повна збірка/інсталяція через scikit-build-core з pyproject.toml)
-.venv/bin/python -m pip install --no-build-isolation -e .
+uv pip install --no-build-isolation --no-deps -e .
 ```
 
 Швидка перевірка, що підхопився правильний `.so`:
 
 ```bash
-.venv/bin/python -c "import tracker_ops; print(tracker_ops.__file__, dir(tracker_ops))"
+uv run --no-sync python -c "import tracker_ops; print(tracker_ops.__file__, dir(tracker_ops))"
 ```
 
 ### Запуск тестів
 
 ```bash
 # Тести Tracker (PID, render_roi_zoom, InteractiveTracker, CameraTracker) — 25 тестів
-.venv/bin/python -m unittest discover -s Tracker/tests -v
+uv run --no-sync python -m unittest discover -s Tracker/tests -v
 
 # Тести model_benchmark (config, runner, VisDrone, MOT) — 33 тести
-.venv/bin/python -m unittest discover -s model_benchmark/tests -v
+uv run --no-sync python -m unittest discover -s model_benchmark/tests -v
 ```
 
 > **TODO (Тести C++ / `tracker_ops`):** У репозиторії наразі відсутні окремі юніт-тести для `tracker_ops` (`FrameRingBuffer`, `FramePipeline`, `NumpyMat` — перевірка zero-copy, refcount safety, read-only масивів, багатопотоковості та `ctest`).
@@ -115,20 +126,20 @@ cmake --install build --prefix .venv/lib/python3.12/site-packages
 
 ```bash
 # Демо C++ кільцевого буфера та пайплайна на веб-камері (/dev/video0)
-.venv/bin/python frame_ring_buffer.py
+uv run --no-sync python frame_ring_buffer.py
 
 # Стрімінг камери/відео з YOLO ByteTrack по UDP (порт 5000)
-.venv/bin/python run_video_processing.py
+uv run --no-sync python run_video_processing.py
 
 # Перегляд UDP H.264 стріму (в окремому терміналі)
 ./video_monitor.sh
 
 # Бенчмарк однієї моделі (VisDrone-DET)
-.venv/bin/python -m model_benchmark.cli run model_benchmark/config.example.json \
+uv run --no-sync python -m model_benchmark.cli run model_benchmark/config.example.json \
   --output model_benchmark_results
 
 # Бенчмарк детекції + трекінгу (VisDrone-MOT)
-.venv/bin/python -m model_benchmark.cli run model_benchmark/config.visdrone-mot.example.json \
+uv run --no-sync python -m model_benchmark.cli run model_benchmark/config.visdrone-mot.example.json \
   --output model_benchmark_results
 ```
 
@@ -143,16 +154,18 @@ cmake --install build --prefix .venv/lib/python3.12/site-packages
      gstreamer1.0-tools gstreamer1.0-plugins-base \
      gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly gstreamer1.0-libav
    ```
-2. **Віртуальне середовище обов'язково з `--system-site-packages`:**
-   GStreamer-біндинги (`gi.repository.Gst`) ставляться через `apt` (`python3-gi`). Якщо перестворювати `.venv`, використовуйте:
+2. **Віртуальне середовище обов'язково з `--system-site-packages` та системним Python (`uv`):**
+   GStreamer-біндинги (`gi.repository.Gst`) ставляться через `apt` (`python3-gi`). У `pyproject.toml` зафіксовано `python-preference = "only-system"`. Якщо перестворювати `.venv`, використовуйте:
    ```bash
-   python3 -m venv --system-site-packages .venv
+   uv venv --system-site-packages --python /usr/bin/python3
+   uv sync --extra backends --extra gpu
    ```
+   Для запуску команд використовуйте `uv run --no-sync python ...`, щоб `uv` не прибирав встановлені optional extras (`backends`, `gpu`) при кожному виклику.
 3. **Версії стеку (перевірене середовище):**
    - Стандарт у `CMakeLists.txt`: **C++23** (`CMAKE_CXX_STANDARD 23`), компілятор GCC 13.3+.
    - CMake `>= 3.18` (локально `3.28.3`), `scikit-build-core >= 0.8.0`.
-   - Python `3.12.3`, `pybind11 3.1.0`, `numpy 2.5.2`.
-   - System OpenCV (`libopencv-dev`) `4.6.0` використовується для лінкування `tracker_ops.so`, тоді як у `.venv` встановлено `opencv-python 5.0.0.93`. На межі C++/Python це безпечно, бо дані передаються як raw `uint8` NumPy-масиви, а не `cv::Mat` ABI.
+   - Python `3.12.3`, `pybind11 3.1.0`, `numpy 2.5.5`.
+   - System OpenCV (`libopencv-dev`) `4.6.0` використовується для лінкування `tracker_ops.so`, тоді як у `.venv` встановлено `opencv-python 5.1.0.95`. На межі C++/Python це безпечно, бо дані передаються як raw `uint8` NumPy-масиви, а не `cv::Mat` ABI.
 4. **Шлях до Python у `CMakeLists.txt`:**
    Якщо не передати `-DPython3_EXECUTABLE=...`, CMake автоматично шукає `${CMAKE_SOURCE_DIR}/.venv/bin/python` і викликає `python -m pybind11 --cmakedir`. Переконайтеся, що `pybind11` встановлено саме в тому Python, яким ви збираєте.
 5. **Критичний конфлікт `libunwind` між GStreamer та OpenVINO:**

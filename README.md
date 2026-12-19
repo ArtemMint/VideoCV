@@ -172,11 +172,12 @@ python -m model_benchmark.cli run model_benchmark/config.multi.example.json \
 ```
 
 The first COCO comparison run may download Ultralytics' COCO8 dataset. The
-project dependencies are listed in [requirements.txt](requirements.txt).
-Install the optional inference backends needed by your model formats with:
+project dependencies are managed via `uv` in [pyproject.toml](pyproject.toml)
+and locked in `uv.lock` (legacy `requirements.txt` is kept for reference).
+Install the optional inference backends (ONNX and OpenVINO) with:
 
 ```bash
-python -m pip install -r model_benchmark/requirements-backends.txt
+uv sync --extra backends
 ```
 
 This installs CPU runtimes and export tooling for ONNX and OpenVINO. PyTorch
@@ -197,10 +198,12 @@ Repeat with `yolo11n.pt` or `yolo26n.pt` for the other model families.
 The command validates each model in turn, continues after an individual model
 fails, and returns a non-zero exit code if any run fails.
 
-Install the project's Python packages with:
+Create the virtual environment (using system Python so `apt`-installed GStreamer
+`python3-gi` bindings are visible) and install the project's Python packages with:
 
 ```bash
-python -m pip install -r requirements.txt
+uv venv --system-site-packages --python /usr/bin/python3
+uv sync --extra backends --extra gpu
 ```
 
 The camera/video streamer and C++ extension also need Linux system packages,
@@ -275,7 +278,7 @@ Resource reports include benchmark-process-tree CPU and RAM, whole-system CPU
 utilization, optional system temperature sensors, and optional GPU utilization,
 memory, temperature, power, and estimated energy. GPU board telemetry is
 collected through NVML when available; install it with
-`python -m pip install nvidia-ml-py`. CUDA process allocation peaks are reported
+`uv sync --extra gpu` (or `uv pip install nvidia-ml-py`). CUDA process allocation peaks are reported
 when PyTorch CUDA telemetry is available. If a sensor cannot be read, the
 report records that it is unavailable rather than treating it as zero. CPU
 utilization is relative to one logical CPU and can exceed 100% for

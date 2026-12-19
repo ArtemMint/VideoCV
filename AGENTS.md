@@ -9,7 +9,7 @@ This file defines mandatory engineering standards, development protocols, and te
 ## 1. Stack & Technical Standards
 
 - **C++:** `CMAKE_CXX_STANDARD 23` (see `CMakeLists.txt`, GCC 13+), warnings `-Wall -Wextra`, OpenCV (`libopencv-dev`), `pybind11` (`pybind11_add_module`).
-- **Python:** Python 3.12 (`.venv` with `--system-site-packages`), NumPy, OpenCV (`opencv-python`), GStreamer (`gi.repository.Gst`), Ultralytics YOLO, OpenVINO, `pymavlink`.
+- **Python:** Python 3.12 (managed via `uv`, `.venv` with `--system-site-packages` on `/usr/bin/python3`), NumPy, OpenCV (`opencv-python`), GStreamer (`gi.repository.Gst`), Ultralytics YOLO, OpenVINO, `pymavlink`.
 - **Zero-Copy Contract (`cpp/include/NumpyMat.hpp`):**
   - Input frames from Python are accepted as `py::array_t<std::uint8_t>` with `.noconvert()` in `pybind11` bindings.
   - `NumpyMat::numpyToMat(arr, require_writeable)` returns a **non-owning** `cv::Mat` (`mat.u == nullptr`) backed directly by `buffer.ptr`.
@@ -49,24 +49,24 @@ Before making any changes to C++ code or hot Python loops:
    cmake --build build -j
    cmake --install build --prefix .venv/lib/python3.12/site-packages
    ```
-   *(Alternative: `.venv/bin/python -m pip install --no-build-isolation -e .`)*
+   *(Alternative: `uv pip install --no-build-isolation --no-deps -e .`)*
 2. Verify that the updated module is imported and the public API is intact:
    ```bash
-   .venv/bin/python -c "import tracker_ops; print(tracker_ops.__file__, dir(tracker_ops))"
+   uv run --no-sync python -c "import tracker_ops; print(tracker_ops.__file__, dir(tracker_ops))"
    ```
 3. If the public C++ API changed, update `tracker_ops.pyi`.
 4. Run Python unit tests:
    ```bash
-   .venv/bin/python -m unittest discover -s Tracker/tests -v
-   .venv/bin/python -m unittest discover -s model_benchmark/tests -v
+   uv run --no-sync python -m unittest discover -s Tracker/tests -v
+   uv run --no-sync python -m unittest discover -s model_benchmark/tests -v
    ```
 
 ### After Python changes (`Tracker/**`, `model_benchmark/**`, scripts)
 
 - Run the relevant test suite (or both for shared changes):
   ```bash
-  .venv/bin/python -m unittest discover -s Tracker/tests -v
-  .venv/bin/python -m unittest discover -s model_benchmark/tests -v
+  uv run --no-sync python -m unittest discover -s Tracker/tests -v
+  uv run --no-sync python -m unittest discover -s model_benchmark/tests -v
   ```
 
 ### Memory Checking (ASan) & Performance Regressions
@@ -74,7 +74,7 @@ Before making any changes to C++ code or hot Python loops:
 - **ASan (`TODO`):** `CMakeLists.txt` does not yet define an `ENABLE_ASAN` option. Do not invent nonexistent CMake presets; when leak/UB checks are needed in C++, propose adding `-DENABLE_ASAN=ON` (`-fsanitize=address,undefined -fno-omit-frame-pointer`) and running the test driver with `LD_PRELOAD=$(gcc -print-file-name=libasan.so)`.
 - **C++ / `tracker_ops` unit tests (`TODO`):** Until a dedicated test suite for `tracker_ops` exists, manually verify edge cases for changes to `FrameRingBuffer` / `FramePipeline` / `NumpyMat` (empty frame, read-only array, non-contiguous slice, ring wrap-around overwrite, refcount safety after `get_as_batch()`).
 - **Performance regressions:**
-  - For YOLO models: `.venv/bin/python -m model_benchmark.cli run model_benchmark/config.example.json --output model_benchmark_results` (monitor p95 latency and RAM).
+  - For YOLO models: `uv run --no-sync python -m model_benchmark.cli run model_benchmark/config.example.json --output model_benchmark_results` (monitor p95 latency and RAM).
   - For C++ hot paths (`TODO`): a p50/p95/p99 latency jitter micro-benchmark is not yet implemented in the repository; measure ad-hoc with `time.perf_counter_ns()` after warmup when needed.
 
 ## 4. Constraints

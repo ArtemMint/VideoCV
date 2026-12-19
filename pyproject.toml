@@ -6,7 +6,44 @@ build-backend = "scikit_build_core.build"
 name = "tracker_ops"
 version = "0.1.4"
 description = "C++ OpenCV pybind11 module"
-requires-python = ">=3.8"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.5.2",
+    "opencv-python>=5.0.0.93",
+    "ultralytics>=8.4.138",
+    "psutil>=7.2.2",
+    "pymavlink",
+    "matplotlib",
+]
+
+[project.optional-dependencies]
+backends = [
+    "onnxruntime",
+    "onnx",
+    "onnxslim",
+    "openvino",
+]
+gpu = [
+    "nvidia-ml-py",
+]
+
+[dependency-groups]
+dev = [
+    "pybind11",
+    "scikit-build-core>=0.8.0",
+]
+ci = [
+    "pybind11",
+    "scikit-build-core>=0.8.0",
+    "numpy>=2.5.2",
+    "opencv-python-headless>=4.10",
+    "pillow",
+    "psutil>=7.2.2",
+]
 
 [tool.scikit-build]
 cmake.version = ">=3.18"
+
+[tool.uv]
+python-preference = "only-system"
+default-groups = ["dev"]

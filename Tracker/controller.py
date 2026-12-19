@@ -277,6 +277,8 @@ class CameraTracker:
         imgsz: int = DEFAULT_IMGSZ,
         infer_device: str = "CPU",
         frame_processor: Callable[[np.ndarray], np.ndarray] | None = None,
+        show_hud: bool = False,
+        verbose: bool = False,
     ) -> None:
         self.host = host
         self.port = port
@@ -289,15 +291,27 @@ class CameraTracker:
         self.imgsz = imgsz
         self.infer_device = infer_device
         self.frame_processor = frame_processor
+        self.show_hud = show_hud
+        self.verbose = verbose
 
         # Model can be passed directly as YOLO instance/mock or string path
         self._model_instance = model if not isinstance(model, str) and model is not None else None
         self._model_path = model if isinstance(model, str) else DEFAULT_MODEL_PATH
 
         self._latest_frame: np.ndarray | None = None
+        self._frame_seq: int = 0
         self._latest_tracks: list[tuple[int, int, int, int, str, float, int]] = []
         self._telemetry: dict[str, float] = {}
         self.running: bool = False
+
+        # Runtime pipeline statistics
+        self._stats_lock = threading.Lock()
+        self._frames_ingested: int = 0
+        self._frames_inferred: int = 0
+        self._ingest_fps: float = 0.0
+        self._infer_fps: float = 0.0
+        self._last_ingest_ts: float | None = None
+        self._last_infer_ts: float | None = None
 
         # Synchronization locks
         self.telemetry_lock = threading.Lock()
@@ -399,6 +413,8 @@ class CameraTracker:
     def latest_frame(self, frame: np.ndarray | None) -> None:
         with self.frame_lock:
             self._latest_frame = frame.copy() if frame is not None else None
+            if frame is not None:
+                self._frame_seq += 1
 
     @property
     def telemetry(self) -> dict[str, float]:
@@ -420,6 +436,58 @@ class CameraTracker:
         """Return an isolated copy of current telemetry."""
         with self.telemetry_lock:
             return self._telemetry.copy()
+
+    def get_stats(self) -> dict[str, float | int]:
+        """Return a thread-safe snapshot of runtime capture and inference statistics."""
+        with self._stats_lock:
+            stats: dict[str, float | int] = {
+                "frames_ingested": self._frames_ingested,
+                "frames_inferred": self._frames_inferred,
+                "ingest_fps": round(self._ingest_fps, 2),
+                "infer_fps": round(self._infer_fps, 2),
+            }
+        with self.tracks_lock:
+            stats["active_tracks"] = len(self._latest_tracks)
+        return stats
+
+    @staticmethod
+    def _render_hud(
+        frame: np.ndarray,
+        stats: dict[str, float | int],
+        telemetry: dict[str, float],
+    ) -> np.ndarray:
+        """Render a compact translucent HUD bar with FPS, track count, and drone telemetry."""
+        h, w = frame.shape[:2]
+        if h < 36 or w < 120:
+            return frame
+
+        output = frame.copy()
+        bar_h = 30
+        overlay = output[:bar_h, :].copy()
+        cv2.rectangle(overlay, (0, 0), (w, bar_h), (20, 20, 20), -1)
+        cv2.addWeighted(overlay, 0.6, output[:bar_h, :], 0.4, 0, output[:bar_h, :])
+
+        parts = [
+            f"FPS:{stats.get('ingest_fps', 0.0):.1f}",
+            f"INF:{stats.get('infer_fps', 0.0):.1f}",
+            f"TRK:{stats.get('active_tracks', 0)}",
+        ]
+        if "altitude" in telemetry:
+            parts.append(f"ALT:{telemetry['altitude']:.1f}m")
+        if "battery" in telemetry:
+            parts.append(f"BAT:{telemetry['battery']}%")
+
+        cv2.putText(
+            output,
+            " | ".join(parts),
+            (10, 20),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            (0, 255, 0),
+            1,
+            cv2.LINE_AA,
+        )
+        return output
 
     def start(self) -> "CameraTracker":
         """Start GStreamer pipelines and hook the frame callback."""
@@ -485,21 +553,23 @@ class CameraTracker:
             logger.exception("Failed to initialize YOLO model: %s", exc)
             return
 
+        last_processed_seq = -1
         while self.running:
             frame_to_process = None
             with self.frame_lock:
-                if self._latest_frame is not None:
+                if self._latest_frame is not None and self._frame_seq != last_processed_seq:
                     frame_to_process = self._latest_frame.copy()
+                    last_processed_seq = self._frame_seq
 
             if frame_to_process is None:
-                time.sleep(0.01)
+                time.sleep(0.005)
                 continue
 
             try:
                 results = model.track(
                     frame_to_process,
                     persist=True,
-                    verbose=True,
+                    verbose=self.verbose,
                     tracker=self.tracker_config,
                     conf=self.conf,
                     iou=self.iou,
@@ -515,7 +585,7 @@ class CameraTracker:
                         cls_idx = int(box.cls[0])
                         if isinstance(results.names, dict):
                             cls = results.names.get(cls_idx, str(cls_idx))
-                        elif isinstance(results.names, (list, tuple)):
+                        elif isinstance(results.names, (list, tuple)) and 0 <= cls_idx < len(results.names):
                             cls = results.names[cls_idx]
                         else:
                             cls = str(cls_idx)
@@ -524,6 +594,18 @@ class CameraTracker:
 
                 with self.tracks_lock:
                     self._latest_tracks = tracks
+
+                now = time.monotonic()
+                with self._stats_lock:
+                    self._frames_inferred += 1
+                    if self._last_infer_ts is not None:
+                        dt = now - self._last_infer_ts
+                        if dt > 0:
+                            inst_fps = 1.0 / dt
+                            self._infer_fps = (
+                                inst_fps if self._infer_fps == 0.0 else 0.8 * self._infer_fps + 0.2 * inst_fps
+                            )
+                    self._last_infer_ts = now
 
             except Exception as err:
                 logger.error("Error during YOLO tracking: %s", err)
@@ -568,6 +650,19 @@ class CameraTracker:
 
         with self.frame_lock:
             self._latest_frame = frame
+            self._frame_seq += 1
+
+        now = time.monotonic()
+        with self._stats_lock:
+            self._frames_ingested += 1
+            if self._last_ingest_ts is not None:
+                dt = now - self._last_ingest_ts
+                if dt > 0:
+                    inst_fps = 1.0 / dt
+                    self._ingest_fps = (
+                        inst_fps if self._ingest_fps == 0.0 else 0.8 * self._ingest_fps + 0.2 * inst_fps
+                    )
+            self._last_ingest_ts = now
 
         stream_frame = frame
         if self.frame_processor is not None:
@@ -578,8 +673,16 @@ class CameraTracker:
                 stream_frame = frame
 
         stream_frame = self._annotate_tracks(stream_frame, self.latest_tracks)
+        if self.show_hud:
+            stream_frame = self._render_hud(
+                stream_frame,
+                self.get_stats(),
+                self.get_telemetry_snapshot(),
+            )
 
         if self.src is not None:
+            if not stream_frame.flags["C_CONTIGUOUS"]:
+                stream_frame = np.ascontiguousarray(stream_frame)
             out_buf = Gst.Buffer.new_wrapped(stream_frame.tobytes())
             out_buf.pts = buf.pts
             out_buf.dts = buf.dts

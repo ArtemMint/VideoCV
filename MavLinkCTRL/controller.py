@@ -36,7 +36,9 @@ class DroneController:
         print(f"Waiting for mode {mode_name}...")
         target_mode_id = self.drone.mode_mapping()[mode_name]
         while True:
-            msg = self.drone.recv_match(type='HEARTBEAT', blocking=True)
+            msg = self.drone.recv_match(type='HEARTBEAT', blocking=True, timeout=5.0)
+            if msg is None:
+                continue
             if msg.custom_mode == target_mode_id:
                 print(f"Mode {mode_name} confirmed!")
                 break
@@ -57,7 +59,9 @@ class DroneController:
         """
         print("Reaching target altitude...")
         while True:
-            msg = self.drone.recv_match(type='GLOBAL_POSITION_INT', blocking=True)
+            msg = self.drone.recv_match(type='GLOBAL_POSITION_INT', blocking=True, timeout=5.0)
+            if msg is None:
+                continue
             # relative_alt in millimeters, convert to meters
             current_alt = msg.relative_alt / 1000.0
             if abs(current_alt - target_altitude) <= epsilon:
@@ -84,8 +88,11 @@ class DroneController:
         while True:
             cur_lat, cur_lon = self.check_location()
 
-            # Simple distance calculation (not accounting for Earth's curvature, but sufficient for small distances)
-            dist = math.sqrt((target_lat - cur_lat) ** 2 + (target_lon - cur_lon) ** 2) * 111319.5
+            # Equirectangular approximation accounting for latitude cosine scaling
+            dlat = (target_lat - cur_lat) * 111319.5
+            mean_lat_rad = math.radians((target_lat + cur_lat) * 0.5)
+            dlon = (target_lon - cur_lon) * 111319.5 * math.cos(mean_lat_rad)
+            dist = math.hypot(dlat, dlon)
             if dist <= epsilon_meters:
                 print(f"Target location reached! Distance: {dist:.1f}m")
                 break
@@ -102,7 +109,7 @@ class DroneController:
             Battery level as a percentage (0-100) if available, otherwise None.
         """
         level = None
-        msg = self.drone.recv_match(type='SYS_STATUS', blocking=True)
+        msg = self.drone.recv_match(type='SYS_STATUS', blocking=True, timeout=2.0)
         if msg is not None:
             voltage = msg.voltage_battery / 1000.0
             current = msg.current_battery / 100.0
@@ -110,7 +117,7 @@ class DroneController:
             print(f"Battery status: {level}% (Voltage: {voltage:.2f}V, Current: {current:.2f}A)")
         else:
             print("Failed to get battery status.")
-        return level if msg is not None else 0
+        return level
 
     def get_telemetry(self) -> dict:
         """
@@ -119,22 +126,24 @@ class DroneController:
         Returns:
             A dictionary containing 'latitude', 'longitude', 'altitude', and 'battery' keys.
         """
-        self.telemetry = {}
-        msg = self.drone.recv_match(type='GLOBAL_POSITION_INT', blocking=True)
+        telemetry: dict[str, float | int | None] = {}
+        msg = self.drone.recv_match(type='GLOBAL_POSITION_INT', blocking=True, timeout=2.0)
         if msg is not None:
-            self.telemetry['latitude'] = msg.lat / 1e7
-            self.telemetry['longitude'] = msg.lon / 1e7
-            self.telemetry['altitude'] = msg.relative_alt / 1000.0  # in meters
+            telemetry['latitude'] = msg.lat / 1e7
+            telemetry['longitude'] = msg.lon / 1e7
+            telemetry['altitude'] = msg.relative_alt / 1000.0  # in meters
         else:
             print("Failed to get location data.")
-            self.telemetry['latitude'] = 0.0
-            self.telemetry['longitude'] = 0.0
-            self.telemetry['altitude'] = 0.0
+            telemetry['latitude'] = 0.0
+            telemetry['longitude'] = 0.0
+            telemetry['altitude'] = 0.0
 
         battery_level = self.get_battery_status()
-        self.telemetry['battery'] = battery_level if battery_level is not None else 0
+        telemetry['battery'] = battery_level if battery_level is not None else 0
 
-        return self.telemetry
+        with self.telemetry_lock:
+            self.telemetry = telemetry
+            return dict(self.telemetry)
 
 
     def check_location(self) -> tuple:
@@ -156,16 +165,16 @@ class DroneController:
         """
         print("Waiting for GPS fix...")
         while True:
-            msg = self.drone.recv_match(type='GPS_RAW_INT', blocking=True)
-            if msg.fix_type >= 3:
+            msg = self.drone.recv_match(type='GPS_RAW_INT', blocking=True, timeout=5.0)
+            if msg is not None and msg.fix_type >= 3:
                 print(f"GPS Fix received: {msg.fix_type}D")
                 break
 
         # Additional check for EKF status to ensure the drone's state estimation is reliable
         while True:
-            msg = self.drone.recv_match(type='EKF_STATUS_REPORT', blocking=True)
+            msg = self.drone.recv_match(type='EKF_STATUS_REPORT', blocking=True, timeout=5.0)
             # Check if the EKF flags indicate a good state estimation (flags >= 448 means EKF is ready for flight)
-            if msg.flags >= 448:
+            if msg is not None and msg.flags >= 448:
                 print("EKF ready for flight.")
                 break
 
@@ -224,8 +233,11 @@ class DroneController:
             0, 0, 0, 0, 0, 0, 0, target_altitude
         )
         # Waiting for the takeoff command to be acknowledged
-        ack = self.drone.recv_match(type='COMMAND_ACK', blocking=True)
-        print(f"ACK received for takeoff command: {ack.result}")
+        ack = self.drone.recv_match(type='COMMAND_ACK', blocking=True, timeout=5.0)
+        if ack is not None:
+            print(f"ACK received for takeoff command: {ack.result}")
+        else:
+            print("Warning: Timed out waiting for takeoff COMMAND_ACK.")
         self._wait_altitude(target_altitude)
         print(f"Takeoff complete. Current altitude: {target_altitude}m")
 
@@ -240,7 +252,7 @@ class DroneController:
         """
         self.set_mode('GUIDED')
         self.arm()
-        # self.takeoff(altitude)
+        self.takeoff(altitude)
 
     def disarm(self) -> None:
         """
@@ -361,7 +373,7 @@ class DroneController:
                 print(f"Moving to waypoint {i + 1}/{len(waypoints)}: {lat}, {lon}, {alt}m")
 
                 # Send the drone to the next waypoint without blocking, so we can monitor battery status during flight
-                drone.send_drone_by_coords(lat, lon, alt, blocking=False)
+                self.send_drone_by_coords(lat, lon, alt, blocking=False)
 
                 # Waiting for the drone to reach the waypoint while monitoring battery status
                 while True:
@@ -370,12 +382,12 @@ class DroneController:
                     if batt is not None:
                         if batt < min_battery:
                             print(f"!!! CRITICAL: Battery low ({batt}%). Returning home (RTL) !!!")
-                            drone.rtl()  # Send command to return home
+                            self.rtl()  # Send command to return home
                             return
                         print(f"STATUS: Battery at {batt}%")
 
                     # 2. Checking if the drone has reached the waypoint (non-blocking)
-                    is_done = drone._wait_location(lat, lon, epsilon_meters=2.0, blocking=False)
+                    is_done = self._wait_location(lat, lon, epsilon_meters=2.0, blocking=False)
                     if is_done:
                         break
                     time.sleep(1)  # Waiting a bit before the next check

@@ -34,7 +34,8 @@ py::array_t<uint8_t> combine_and_annotate(
         frame2.copyTo(right);
 
         cv::putText(left, "Original", cv::Point(10, 30), cv::FONT_HERSHEY_SIMPLEX, 1.0, cv::Scalar(0, 255, 0), 2);
-        cv::putText(left, "FPS: " + std::to_string(static_cast<int>(fps)), cv::Point(500, 30), cv::FONT_HERSHEY_SIMPLEX, 1.0, cv::Scalar(0, 255, 0), 2);
+        const int fps_x = std::max(10, frame1.cols - 160);
+        cv::putText(left, "FPS: " + std::to_string(static_cast<int>(fps)), cv::Point(fps_x, 30), cv::FONT_HERSHEY_SIMPLEX, 1.0, cv::Scalar(0, 255, 0), 2);
         cv::putText(right, "Annotated", cv::Point(10, 30), cv::FONT_HERSHEY_SIMPLEX, 1.0, cv::Scalar(0, 255, 0), 2);
     }
 
@@ -60,7 +61,11 @@ py::array_t<uint8_t> render_roi_zoom(
     {
         for (const auto& item : tracks_list)
         {
-            auto t = item.cast<py::tuple>();
+            if (!py::isinstance<py::sequence>(item))
+            {
+                continue;
+            }
+            auto t = item.cast<py::sequence>();
             if (t.size() < 7)
             {
                 continue;
@@ -122,6 +127,19 @@ PYBIND11_MODULE(tracker_ops, m)
     init_frame_ring_buffer(m);
     init_frame_pipeline(m);
 
-    // m.def("combine_and_annotate", &combine_and_annotate, "Hstacks two frames and draws telemetry");
-    // m.def("render_roi_zoom", &render_roi_zoom, "Renders a zoomed-in PiP of the selected ROI");
+    m.def(
+        "combine_and_annotate",
+        &combine_and_annotate,
+        py::arg("frame1").noconvert(),
+        py::arg("frame2").noconvert(),
+        py::arg("fps"),
+        "Hstacks two frames and draws telemetry labels");
+    m.def(
+        "render_roi_zoom",
+        &render_roi_zoom,
+        py::arg("frame").noconvert(),
+        py::arg("tracks"),
+        py::arg("selected_track_id"),
+        py::arg("zoom_size") = 180,
+        "Renders a zoomed-in PiP of the selected ROI");
 }

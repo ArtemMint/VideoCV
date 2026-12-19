@@ -31,7 +31,9 @@ endif()
 
 find_package(pybind11 CONFIG REQUIRED)
 
-file(GLOB_RECURSE SOURCES 
+option(ENABLE_ASAN "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+
+file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS
     "cpp/src/*.cpp"
     "cpp/bindings/*.cpp"
 )
@@ -45,4 +47,10 @@ target_compile_options(tracker_ops PRIVATE
 )
 target_include_directories(tracker_ops PRIVATE ${CMAKE_SOURCE_DIR}/cpp/include)
 target_link_libraries(tracker_ops PRIVATE ${OpenCV_LIBS})
+
+if(ENABLE_ASAN)
+    target_compile_options(tracker_ops PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(tracker_ops PRIVATE -fsanitize=address,undefined)
+endif()
+
 install(TARGETS tracker_ops LIBRARY DESTINATION .)

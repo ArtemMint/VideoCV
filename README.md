@@ -1,5 +1,7 @@
 # VideoCV
 
+> **Швидкий старт (архітектура, data flow, команди білду/тестів, gotchas):** див. [docs/QUICKSTART.md](docs/QUICKSTART.md).
+
 ## Project layout
 
 - `cpp/` contains the C++ implementation, public headers, and pybind11 bindings:

@@ -7,6 +7,7 @@ from Tracker.controller import InteractiveTracker
 DEFAULT_FPS = 30.0
 
 ring_buffer = tracker_ops.FrameRingBuffer(capacity=30)
+pipeline = tracker_ops.FramePipeline()
 
 cap = cv2.VideoCapture(0)
 cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
@@ -31,7 +32,7 @@ while cap.isOpened():
 
     timer.start()  # Start timing
 
-    tracker_ops.process_pipeline(frame)
+    pipeline.process(frame)
     timer.stop()  # Stop timing
     fps = timer.getFPS()
     if fps > DEFAULT_FPS:

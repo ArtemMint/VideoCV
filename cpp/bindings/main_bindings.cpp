@@ -1,7 +1,7 @@
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
-#include <opencv2/highgui.hpp>
 #include <opencv2/opencv.hpp>
 #include <pybind11/pybind11.h>
 
@@ -11,104 +11,99 @@
 namespace py = pybind11;
 
 py::array_t<uint8_t> combine_and_annotate(
-    py::array_t<uint8_t> frame1_arr,
-    py::array_t<uint8_t> frame2_arr,
+    const py::array_t<uint8_t>& frame1_arr,
+    const py::array_t<uint8_t>& frame2_arr,
     double fps)
 {
     cv::Mat frame1 = NumpyMat::numpyToMat(frame1_arr);
     cv::Mat frame2 = NumpyMat::numpyToMat(frame2_arr);
+    if (frame1.empty() || frame2.empty() || frame1.rows != frame2.rows || frame1.type() != frame2.type())
+    {
+        throw py::value_error("Frames must be non-empty and have matching height and type");
+    }
 
     cv::Mat combined;
-
     {
         py::gil_scoped_release release;
 
-        cv::Mat f1_copy = frame1.clone();
-        cv::Mat f2_copy = frame2.clone();
+        combined.create(frame1.rows, frame1.cols + frame2.cols, frame1.type());
+        cv::Mat left = combined(cv::Rect(0, 0, frame1.cols, frame1.rows));
+        cv::Mat right = combined(cv::Rect(frame1.cols, 0, frame2.cols, frame2.rows));
 
-        cv::putText(f1_copy, "Original", cv::Point(10, 30), cv::FONT_HERSHEY_SIMPLEX, 1.0, cv::Scalar(0, 255, 0), 2);
-        cv::putText(f2_copy, "Annotated", cv::Point(10, 30), cv::FONT_HERSHEY_SIMPLEX, 1.0, cv::Scalar(0, 255, 0), 2);
-        cv::putText(f1_copy, "FPS: " + std::to_string(fps), cv::Point(500, 30), cv::FONT_HERSHEY_SIMPLEX, 1.0, cv::Scalar(0, 255, 0), 2);
+        frame1.copyTo(left);
+        frame2.copyTo(right);
 
-        cv::hconcat(f1_copy, f2_copy, combined);
+        cv::putText(left, "Original", cv::Point(10, 30), cv::FONT_HERSHEY_SIMPLEX, 1.0, cv::Scalar(0, 255, 0), 2);
+        cv::putText(left, "FPS: " + std::to_string(static_cast<int>(fps)), cv::Point(500, 30), cv::FONT_HERSHEY_SIMPLEX, 1.0, cv::Scalar(0, 255, 0), 2);
+        cv::putText(right, "Annotated", cv::Point(10, 30), cv::FONT_HERSHEY_SIMPLEX, 1.0, cv::Scalar(0, 255, 0), 2);
     }
 
     return NumpyMat::matToNumpy(combined);
 }
 
-struct TrackBox
-{
-    int x1, y1, x2, y2;
-    int track_id;
-};
-
 py::array_t<uint8_t> render_roi_zoom(
-    py::array_t<uint8_t> frame_arr,
-    py::list tracks_list,
+    const py::array_t<uint8_t>& frame_arr,
+    const py::list& tracks_list,
     int selected_track_id,
     int zoom_size = 180)
 {
     cv::Mat frame = NumpyMat::numpyToMat(frame_arr);
-    cv::Mat output = frame.clone();
-
-    if (selected_track_id < 0 || tracks_list.empty())
+    if (frame.empty())
     {
-        return NumpyMat::matToNumpy(output);
+        throw py::value_error("render_roi_zoom cannot process an empty frame");
     }
 
-    // Розпаковка tracks з Python list
-    int crop_x1 = -1, crop_y1 = -1, crop_x2 = -1, crop_y2 = -1;
-    for (auto item : tracks_list)
+    bool found = false;
+    int crop_x1 = 0, crop_y1 = 0, crop_x2 = 0, crop_y2 = 0;
+
+    if (selected_track_id >= 0 && !tracks_list.empty())
     {
-        auto t = item.cast<py::tuple>();
-        int tid = t[6].cast<int>();
-        if (tid == selected_track_id)
+        for (const auto& item : tracks_list)
         {
-            crop_x1 = t[0].cast<int>();
-            crop_y1 = t[1].cast<int>();
-            crop_x2 = t[2].cast<int>();
-            crop_y2 = t[3].cast<int>();
-            break;
+            auto t = item.cast<py::tuple>();
+            if (t.size() < 7)
+            {
+                continue;
+            }
+            if (t[6].cast<int>() == selected_track_id)
+            {
+                crop_x1 = t[0].cast<int>();
+                crop_y1 = t[1].cast<int>();
+                crop_x2 = t[2].cast<int>();
+                crop_y2 = t[3].cast<int>();
+                found = true;
+                break;
+            }
         }
     }
 
-    // Якщо трек знайдено та його координати колізійно коректні
-    if (crop_x1 >= 0 && crop_x2 > crop_x1 && crop_y2 > crop_y1)
+    cv::Mat output;
     {
+        py::gil_scoped_release release;
+        output = frame.clone();
+
+        if (found && zoom_size > 0)
         {
-            py::gil_scoped_release release;
+            crop_x1 = std::clamp(crop_x1, 0, frame.cols);
+            crop_y1 = std::clamp(crop_y1, 0, frame.rows);
+            crop_x2 = std::clamp(crop_x2, 0, frame.cols);
+            crop_y2 = std::clamp(crop_y2, 0, frame.rows);
 
-            // Обрізка за межами кадру (Clipping)
-            crop_x1 = std::max(0, crop_x1);
-            crop_y1 = std::max(0, crop_y1);
-            crop_x2 = std::min(frame.cols, crop_x2);
-            crop_y2 = std::min(frame.rows, crop_y2);
-
-            cv::Rect roi_rect(crop_x1, crop_y1, crop_x2 - crop_x1, crop_y2 - crop_y1);
-            cv::Mat cropped = frame(roi_rect);
-
-            if (!cropped.empty())
+            if (crop_x2 > crop_x1 && crop_y2 > crop_y1)
             {
-                // Масштабування обрізаного об'єкта до zoom_size x zoom_size
+                cv::Mat cropped = frame(cv::Rect(crop_x1, crop_y1, crop_x2 - crop_x1, crop_y2 - crop_y1));
                 cv::Mat resized_crop;
-                cv::resize(cropped, resized_crop, cv::Size(zoom_size, zoom_size), 0, 0, cv::INTER_CUBIC);
+                cv::resize(cropped, resized_crop, cv::Size(zoom_size, zoom_size), 0, 0, cv::INTER_LINEAR);
+                cv::rectangle(resized_crop, cv::Rect(0, 0, zoom_size - 1, zoom_size - 1), cv::Scalar(0, 255, 255), 3);
 
-                // Додаємо рамку навколо PiP вікна
-                cv::rectangle(resized_crop, cv::Rect(0, 0, zoom_size, zoom_size), cv::Scalar(0, 255, 255), 3);
-
-                // Визначення позиції PiP (Правий нижній куток з відступом 10px)
-                int px = frame.cols - zoom_size - 10;
-                int py = frame.rows - zoom_size - 10;
-
+                const int px = frame.cols - zoom_size - 10;
+                const int py = frame.rows - zoom_size - 10;
                 if (px >= 0 && py >= 0)
                 {
-                    cv::Rect pip_target(px, py, zoom_size, zoom_size);
-                    resized_crop.copyTo(output(pip_target));
-
-                    // Підпис ID обраного об'єкта
-                    std::string label = "ZOOM #" + std::to_string(selected_track_id);
-                    cv::putText(output, label, cv::Point(px + 5, py - 8),
-                                cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 255, 255), 2);
+                    resized_crop.copyTo(output(cv::Rect(px, py, zoom_size, zoom_size)));
+                    const std::string label = "ZOOM #" + std::to_string(selected_track_id);
+                    cv::putText(output, label, cv::Point(px + 5, std::max(15, py - 8)),
+                                cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 255, 255), 2, cv::LINE_AA);
                 }
             }
         }

@@ -10,47 +10,55 @@
 
 namespace py = pybind11;
 
-void process_pipeline(const py::array_t<uint8_t>& frame)
+class FramePipeline
 {
-    cv::Mat curr = NumpyMat::numpyToMat(frame);
-    if (curr.empty())
-        throw std::invalid_argument("process_pipeline cannot process an empty frame");
+  private:
+    cv::Mat m_gray;
+    cv::Mat m_blurred;
+    cv::Mat m_edges;
+    std::vector<std::vector<cv::Point>> m_contours;
+    std::vector<cv::Vec4i> m_hierarchy;
 
-    double mean_motion = 0.0;
-
+  public:
+    void process(py::array_t<std::uint8_t>& frame)
     {
+        cv::Mat curr = NumpyMat::numpyToMat(frame, /*require_writeable=*/true);
+        if (curr.empty())
+        {
+            throw std::invalid_argument("FramePipeline cannot process an empty frame");
+        }
+        if (curr.channels() != 3)
+        {
+            throw std::invalid_argument("FramePipeline expects a 3-channel BGR frame");
+        }
+
         py::gil_scoped_release release;
 
-        double lowThreshold = 50;
-        double highThreshold = 150; // Commonly a 1:2 or 1:3 ratio with lowThreshold
-        int kernel_size = 3;
+        constexpr double lowThreshold = 50.0;
+        constexpr double highThreshold = 150.0;
+        constexpr int kernel_size = 3;
 
-        std::vector<std::vector<cv::Point>> contours;
-        std::vector<cv::Vec4i> hierarchy;
-        cv::Mat gray, blurred, edges;
+        cv::cvtColor(curr, m_gray, cv::COLOR_BGR2GRAY);
+        cv::GaussianBlur(m_gray, m_blurred, cv::Size(3, 3), 1);
+        cv::Canny(m_blurred, m_edges, lowThreshold, highThreshold, kernel_size);
 
-        cv::cvtColor(curr, gray, cv::COLOR_BGR2GRAY);
-        cv::GaussianBlur(gray, blurred, cv::Size(3, 3), 1);
-        cv::Canny(blurred, edges, lowThreshold, highThreshold, kernel_size);
-        cv::findContours(edges, contours, hierarchy, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+        m_contours.clear();
+        m_hierarchy.clear();
+        cv::findContours(m_edges, m_contours, m_hierarchy, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
 
-        for (const auto& contour : contours)
+        for (const auto& contour : m_contours)
         {
-            // Filter out small noise artifacts by area size
-            if (cv::contourArea(contour) > 100)
+            if (cv::contourArea(contour) > 100.0)
             {
-                cv::Rect rect = cv::boundingRect(contour);
-
-                // Draw a green rectangle with a thickness of 2
-                cv::rectangle(curr, rect, cv::Scalar(0, 255, 0), 2);
+                cv::rectangle(curr, cv::boundingRect(contour), cv::Scalar(0, 255, 0), 2);
             }
         }
     }
-}
+};
 
 void init_frame_pipeline(py::module_& m)
 {
-    m.def("process_pipeline", &process_pipeline,
-          py::arg("frame"),
-          "Executes Canny filtering, contour detection, and annotation in C++");
-}
+    py::class_<FramePipeline>(m, "FramePipeline")
+        .def(py::init<>())
+        .def("process", &FramePipeline::process, py::arg("frame").noconvert());
+    }

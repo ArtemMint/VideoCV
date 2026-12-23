@@ -6,6 +6,7 @@ import threading
 import unittest
 
 import numpy as np
+
 import tracker_ops
 
 
@@ -91,12 +92,16 @@ class FrameRingBufferTests(unittest.TestCase):
 
 class FramePipelineTests(unittest.TestCase):
     def test_process_in_place_and_configurable_thresholds(self) -> None:
-        pipeline = tracker_ops.FramePipeline(low_threshold=40.0, high_threshold=120.0, min_contour_area=50.0)
+        pipeline = tracker_ops.FramePipeline(
+            low_threshold=40.0, high_threshold=120.0, min_contour_area=50.0
+        )
         frame = np.zeros((120, 120, 3), dtype=np.uint8)
         frame[30:80, 30:80] = 255  # bright square with strong edges
         pipeline.process(frame)
         # Green bounding box should have been drawn onto the frame
-        self.assertTrue(np.any((frame[:, :, 1] == 255) & (frame[:, :, 0] == 0) & (frame[:, :, 2] == 0)))
+        self.assertTrue(
+            np.any((frame[:, :, 1] == 255) & (frame[:, :, 0] == 0) & (frame[:, :, 2] == 0))
+        )
 
     def test_rejects_readonly_empty_and_invalid_params(self) -> None:
         pipeline = tracker_ops.FramePipeline()

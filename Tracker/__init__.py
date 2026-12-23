@@ -1,3 +1,7 @@
-from .controller import CameraTracker, InteractiveTracker, PID, render_roi_zoom
+"""Real-time video tracking, overlays, and PID control package."""
 
-__all__ = ["CameraTracker", "InteractiveTracker", "PID", "render_roi_zoom"]
+from .controller import CameraTracker
+from .overlay import InteractiveTracker, Track, render_roi_zoom
+from .pid import PID
+
+__all__ = ["CameraTracker", "InteractiveTracker", "PID", "Track", "render_roi_zoom"]

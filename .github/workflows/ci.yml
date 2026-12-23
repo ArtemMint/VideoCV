@@ -1,0 +1,123 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-typecheck:
+    name: Lint & Typecheck (Ruff + Mypy)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Create venv and install lint/typecheck dependencies
+        run: |
+          uv venv --python 3.12
+          uv pip install --python .venv/bin/python --group ci
+
+      - name: Ruff lint
+        run: .venv/bin/ruff check .
+
+      - name: Ruff format check
+        run: .venv/bin/ruff format --check .
+
+      - name: Mypy typecheck
+        run: .venv/bin/mypy
+
+  build-and-test:
+    name: Build tracker_ops (Release) & Unit Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install C++, OpenCV, and GStreamer system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake \
+            g++ \
+            libopencv-dev \
+            python3-dev \
+            python3-gi \
+            gir1.2-gstreamer-1.0 \
+            gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-ugly
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Create venv (with system-site-packages for gi/GStreamer)
+        run: |
+          uv venv --python 3.12 --system-site-packages
+          uv pip install --python .venv/bin/python --group ci
+
+      - name: Build and install tracker_ops (Release, -Werror)
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Werror"
+          cmake --build build -j
+          cmake --install build --prefix .venv/lib/python3.12/site-packages
+
+      - name: Syntax check root entrypoints
+        run: .venv/bin/python -m py_compile main.py run_video_processing.py frame_ring_buffer.py bench_tracker_ops.py
+
+      - name: Run Tracker unit tests
+        run: .venv/bin/python -m unittest discover -s Tracker/tests -v
+
+      - name: Run model_benchmark unit tests
+        run: .venv/bin/python -m unittest discover -s model_benchmark/tests -v
+
+  cpp-asan:
+    name: C++ ASan/UBSan Tests (tracker_ops)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install C++ and OpenCV build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake \
+            g++ \
+            libopencv-dev \
+            python3-dev
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Create venv and install test dependencies
+        run: |
+          uv venv --python 3.12
+          uv pip install --python .venv/bin/python pybind11 numpy
+
+      - name: Build and install tracker_ops (Debug + ASan/UBSan, -Werror)
+        run: |
+          cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DENABLE_ASAN=ON -DCMAKE_CXX_FLAGS="-Werror"
+          cmake --build build-asan -j
+          cmake --install build-asan --prefix .venv/lib/python3.12/site-packages
+
+      - name: Run tracker_ops tests under ASan/UBSan
+        run: |
+          LIBASAN=$(g++ -print-file-name=libasan.so)
+          LIBSTDCXX=$(g++ -print-file-name=libstdc++.so.6)
+          LD_PRELOAD="${LIBASAN}:${LIBSTDCXX}" ASAN_OPTIONS=detect_leaks=0 \
+            .venv/bin/python -m unittest discover -s Tracker/tests -p test_tracker_ops.py -v

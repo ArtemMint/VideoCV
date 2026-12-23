@@ -1,9 +1,9 @@
-import numpy as np
 import cv2 as cv
+import numpy as np
 
 cap = cv.VideoCapture(0)
 
-while (1):
+while 1:
     # Take each frame
     _, frame = cap.read()
 
@@ -13,8 +13,8 @@ while (1):
     # dst = cv.filter2D(frame, -1, gausian_kernel)
     dst = cv.bilateralFilter(frame, 9, 75, 75)
 
-    cv.imshow('frame', frame)
-    cv.imshow('avarage_blur', dst)
+    cv.imshow("frame", frame)
+    cv.imshow("avarage_blur", dst)
     k = cv.waitKey(5) & 0xFF
     if k == 27:
         break

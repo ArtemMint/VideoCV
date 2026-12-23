@@ -31,6 +31,8 @@ gpu = [
 dev = [
     "pybind11",
     "scikit-build-core>=0.8.0",
+    "ruff>=0.9",
+    "mypy>=1.14",
 ]
 ci = [
     "pybind11",
@@ -39,6 +41,9 @@ ci = [
     "opencv-python-headless>=4.10",
     "pillow",
     "psutil>=7.2.2",
+    "pymavlink",
+    "ruff>=0.9",
+    "mypy>=1.14",
 ]
 
 [tool.scikit-build]
@@ -47,3 +52,52 @@ cmake.version = ">=3.18"
 [tool.uv]
 python-preference = "only-system"
 default-groups = ["dev"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+exclude = [
+    ".venv",
+    "build",
+    "build-asan",
+    "datasets",
+    "media",
+    "model_benchmark_results",
+    "models",
+    "runs",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["Tracker", "model_benchmark", "MavLinkCTRL", "tracker_ops.pyi"]
+check_untyped_defs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = [
+    "cv2",
+    "cv2.*",
+    "gi",
+    "gi.*",
+    "matplotlib",
+    "matplotlib.*",
+    "openvino",
+    "openvino.*",
+    "PIL",
+    "PIL.*",
+    "psutil",
+    "psutil.*",
+    "pymavlink",
+    "pymavlink.*",
+    "torch",
+    "torch.*",
+    "ultralytics",
+    "ultralytics.*",
+]
+follow_imports = "skip"

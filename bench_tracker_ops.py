@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import argparse
 import time
-from typing import Callable
+from collections.abc import Callable
 
 import numpy as np
+
 import tracker_ops
 
 
@@ -45,12 +46,26 @@ def main() -> None:
     pipeline = tracker_ops.FramePipeline()
     tracks = [(100, 100, 220, 220, "car", 0.92, 1)]
 
-    print(f"Benchmarking tracker_ops on {args.width}x{args.height}x3 uint8 ({args.iterations} iters, {args.warmup} warmup)")
+    print(
+        f"Benchmarking tracker_ops on {args.width}x{args.height}x3 uint8 ({args.iterations} iters, {args.warmup} warmup)"
+    )
     bench("FrameRingBuffer.push", lambda: ring.push(frame), args.warmup, args.iterations)
     bench("FrameRingBuffer.get_as_batch", lambda: ring.get_as_batch(), args.warmup, args.iterations)
-    bench("FramePipeline.process", lambda: pipeline.process(work_frame), args.warmup, args.iterations)
-    bench("render_roi_zoom", lambda: tracker_ops.render_roi_zoom(frame, tracks, 1, 180), args.warmup, args.iterations)
-    bench("combine_and_annotate", lambda: tracker_ops.combine_and_annotate(frame, frame2, 30.0), args.warmup, args.iterations)
+    bench(
+        "FramePipeline.process", lambda: pipeline.process(work_frame), args.warmup, args.iterations
+    )
+    bench(
+        "render_roi_zoom",
+        lambda: tracker_ops.render_roi_zoom(frame, tracks, 1, 180),
+        args.warmup,
+        args.iterations,
+    )
+    bench(
+        "combine_and_annotate",
+        lambda: tracker_ops.combine_and_annotate(frame, frame2, 30.0),
+        args.warmup,
+        args.iterations,
+    )
 
 
 if __name__ == "__main__":

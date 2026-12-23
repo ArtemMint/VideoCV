@@ -1,12 +1,12 @@
 import threading
 import time
 
+# Import GLib after Tracker.controller so libgcc_s/OpenVINO initialize before GStreamer
+from gi.repository import GLib
+
 from MavLinkCTRL import DroneController
 from Tracker import CameraTracker
 from Tracker.controller import PID
-
-# Import GLib after Tracker.controller so libgcc_s/OpenVINO initialize before GStreamer
-from gi.repository import GLib
 
 FRAME_W, FRAME_H = 640, 480
 CENTER_X, CENTER_Y = FRAME_W // 2, FRAME_H // 2
@@ -25,7 +25,9 @@ def control_loop(drone: DroneController, tracker: CameraTracker):
         dt = max(now - last_time, 1e-3)
         last_time = now
 
-        target = next((t for t in tracker.latest_tracks if t[4] == 'truck'), None)  # find first target
+        target = next(
+            (t for t in tracker.latest_tracks if t[4] == "truck"), None
+        )  # find first target
 
         if target:
             x1, y1, x2, y2, cls, conf, tid = target
@@ -40,7 +42,9 @@ def control_loop(drone: DroneController, tracker: CameraTracker):
             relative_size = bbox_area / frame_area
             error_z = TARGET_AREA - relative_size
 
-            print(f"Target #{tid} ({cls}): center=({target_x},{target_y}) error=({error_x},{error_y})")
+            print(
+                f"Target #{tid} ({cls}): center=({target_x},{target_y}) error=({error_x},{error_y})"
+            )
 
             vx, vy, vz = 0.0, 0.0, 0.0
 
@@ -83,7 +87,7 @@ def main() -> None:
         drone.arm_and_takeoff(altitude=1)
 
         with CameraTracker(
-            host='127.0.0.1',
+            host="127.0.0.1",
             port=5000,
             frame_size=(FRAME_W, FRAME_H),
             show_hud=True,
@@ -95,7 +99,9 @@ def main() -> None:
             ctrl_thread = threading.Thread(target=control_loop, args=(drone, tracker), daemon=True)
             ctrl_thread.start()
 
-            telemetry_thread = threading.Thread(target=telemetry_loop, args=(drone, tracker), daemon=True)
+            telemetry_thread = threading.Thread(
+                target=telemetry_loop, args=(drone, tracker), daemon=True
+            )
             telemetry_thread.start()
 
             loop = GLib.MainLoop()

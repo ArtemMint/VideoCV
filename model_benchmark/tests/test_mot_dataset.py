@@ -35,12 +35,8 @@ class PrepareVisDroneMotTests(unittest.TestCase):
         self.assertTrue(result["prepared"])
         self.assertEqual(result["sequences"], 1)
         self.assertEqual(result["frames"], 1)
-        self.assertTrue(
-            (self.dataset_root / "sequences/sequence-1/000001.jpg").is_file()
-        )
-        self.assertTrue(
-            (self.dataset_root / "annotations/sequence-1.txt").is_file()
-        )
+        self.assertTrue((self.dataset_root / "sequences/sequence-1/000001.jpg").is_file())
+        self.assertTrue((self.dataset_root / "annotations/sequence-1.txt").is_file())
 
         cached = prepare_visdrone_mot(dataset_root=self.dataset_root)
         self.assertFalse(cached["prepared"])

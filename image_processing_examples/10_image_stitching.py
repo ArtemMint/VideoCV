@@ -1,8 +1,8 @@
 import cv2 as cv
 import numpy as np
 
-
 #  Method 1: Use the built-in stitcher
+
 
 def stitch_images(img1, img2):
     """
@@ -12,12 +12,15 @@ def stitch_images(img1, img2):
     :return: Stitched panorama image (numpy array)
     """
     imgs: list[np.ndarray] = []
-    for img_name in ["image_processing_examples/files/image_stiching/img_1.jpg", "image_processing_examples/files/image_stiching/img_2.jpg"]:
+    for img_name in [
+        "image_processing_examples/files/image_stiching/img_1.jpg",
+        "image_processing_examples/files/image_stiching/img_2.jpg",
+    ]:
         img = cv.imread(cv.samples.findFile(img_name))
         if img is None:
             raise ValueError("Could not open or find the image!")
         imgs.append(img)
-        cv.imshow('Image Stitching', img)
+        cv.imshow("Image Stitching", img)
         cv.waitKey(1000)
 
     stitcher = cv.Stitcher.create(cv.Stitcher_PANORAMA)
@@ -26,8 +29,9 @@ def stitch_images(img1, img2):
     if status != cv.Stitcher_OK:
         raise ValueError("Stitching failed with status " + str(status))
 
-    cv.imshow('Image Stitching', pano)
+    cv.imshow("Image Stitching", pano)
     cv.waitKey()
+
 
 def custom_stitching(img1, img2, result_cropped=True, save_to=None):
     """
@@ -72,7 +76,7 @@ def custom_stitching(img1, img2, result_cropped=True, save_to=None):
     result = cv.warpPerspective(img2, H, (width, height))
 
     # Add the left image to the result
-    result[0:img1.shape[0], 0:img1.shape[1]] = img1
+    result[0 : img1.shape[0], 0 : img1.shape[1]] = img1
 
     # Cropping the result to remove black areas
     if result_cropped:
@@ -80,7 +84,7 @@ def custom_stitching(img1, img2, result_cropped=True, save_to=None):
         _, thresh = cv.threshold(gray_result, 1, 255, cv.THRESH_BINARY)
         contours, _ = cv.findContours(thresh, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
         x, y, w, h = cv.boundingRect(contours[0])
-        result = result[0:height, 0:x+w]
+        result = result[0:height, 0 : x + w]
 
     if save_to:
         cv.imwrite(save_to, result)

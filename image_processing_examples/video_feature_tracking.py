@@ -12,8 +12,11 @@ class ORBLKTracker:
         self.frame_count = 0
         self.min_points = 300
         self.redetection_interval = 10
-        self.lk_params = dict(winSize=(21, 21), maxLevel=4,
-                              criteria=(cv.TERM_CRITERIA_EPS | cv.TERM_CRITERIA_COUNT, 10, 0.03))
+        self.lk_params = dict(
+            winSize=(21, 21),
+            maxLevel=4,
+            criteria=(cv.TERM_CRITERIA_EPS | cv.TERM_CRITERIA_COUNT, 10, 0.03),
+        )
 
     def detect(self, gray):
         kps = self.orb.detect(gray, None)
@@ -31,15 +34,13 @@ class ORBLKTracker:
             self.points = self.detect(gray)
         else:
             self.points, status, _ = cv.calcOpticalFlowPyrLK(
-                self.old_gray,
-                gray,
-                self.points,
-                None,
-                **self.lk_params)
+                self.old_gray, gray, self.points, None, **self.lk_params
+            )
             self.points = self.points[status.flatten() == 1].reshape(-1, 2)
         self.old_gray = gray.copy()
         self.frame_count += 1
         return self.points
+
 
 if __name__ == "__main__":
     tracker = ORBLKTracker()
@@ -55,14 +56,11 @@ if __name__ == "__main__":
 
         # Draw the points on the original frame
         img_keypoints = cv.drawKeypoints(
-            frame,
-            points,
-            None,
-            color=(0, 255, 0),
-            flags=cv.DRAW_MATCHES_FLAGS_DRAW_RICH_KEYPOINTS)
+            frame, points, None, color=(0, 255, 0), flags=cv.DRAW_MATCHES_FLAGS_DRAW_RICH_KEYPOINTS
+        )
 
         concat = np.hstack((frame, img_keypoints))
-        cv.imshow('ORB Keypoints', concat)
-        if cv.waitKey(1) & 0xFF == ord('q'):
+        cv.imshow("ORB Keypoints", concat)
+        if cv.waitKey(1) & 0xFF == ord("q"):
             break
     cv.destroyAllWindows()

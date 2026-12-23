@@ -19,9 +19,9 @@ import cv2
 import numpy as np
 
 from Tracker.controller import (
-    Gst,
     PID,
     CameraTracker,
+    Gst,
     InteractiveTracker,
     render_roi_zoom,
 )
@@ -340,8 +340,10 @@ class CameraTrackerTests(unittest.TestCase):
                     break
                 time.sleep(0.02)
 
-        self.assertIsNotNone(tracker.latest_frame)
-        self.assertEqual(tracker.latest_frame.shape, (120, 160, 3))
+        latest = tracker.latest_frame
+        self.assertIsNotNone(latest)
+        assert latest is not None
+        self.assertEqual(latest.shape, (120, 160, 3))
         self.assertTrue(len(processed_flags) > 0)
 
     def test_on_new_sample_streams_frames_with_detections(self) -> None:
@@ -373,6 +375,45 @@ class CameraTrackerTests(unittest.TestCase):
             pushed_buffer.extract_dup(0, pushed_buffer.get_size()), dtype=np.uint8
         ).reshape((100, 100, 3))
         np.testing.assert_array_equal(pushed_frame[10, 10], (0, 255, 0))
+        tracker.stop()
+
+    def test_in_place_frame_processor_does_not_mutate_latest_frame(self) -> None:
+        def mutate_in_place(img: np.ndarray) -> None:
+            img[:] = (
+                255  # simulates C++ FramePipeline.process() mutating in-place and returning None
+            )
+
+        tracker = CameraTracker(
+            host="127.0.0.1",
+            port=5000,
+            device="videotestsrc num-buffers=1 ! appsink name=sink",
+            frame_size=(64, 64),
+            model=MagicMock(),
+            frame_processor=mutate_in_place,
+        )
+        frame = np.full((64, 64, 3), 42, dtype=np.uint8)
+        input_buffer = Gst.Buffer.new_wrapped(frame.tobytes())
+        sample = MagicMock()
+        sample.get_buffer.return_value = input_buffer
+        sample.get_caps.return_value = Gst.Caps.from_string(
+            "video/x-raw,format=BGR,width=64,height=64"
+        )
+        sink = MagicMock()
+        sink.emit.return_value = sample
+        tracker.src = MagicMock()
+        tracker.src.emit.return_value = Gst.FlowReturn.OK
+
+        flow_return = tracker.on_new_sample(sink)
+
+        self.assertEqual(flow_return, Gst.FlowReturn.OK)
+        # Stored frame for yolo_worker must stay untouched (value 42)
+        np.testing.assert_array_equal(tracker.latest_frame, frame)
+        # Outbound streamed frame must contain the in-place processor output (value 255)
+        pushed_buffer = tracker.src.emit.call_args.args[1]
+        pushed_frame = np.frombuffer(
+            pushed_buffer.extract_dup(0, pushed_buffer.get_size()), dtype=np.uint8
+        ).reshape((64, 64, 3))
+        np.testing.assert_array_equal(pushed_frame, np.full((64, 64, 3), 255, dtype=np.uint8))
         tracker.stop()
 
 

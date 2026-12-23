@@ -1,16 +1,20 @@
-"""MOT dataset discovery and tracking evaluation helpers."""
+"""VisDrone-MOT sequence discovery, Hungarian matching, and MOTA/IDF1 evaluation."""
+
+from __future__ import annotations
 
 import csv
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
-
+from typing import Any
 
 IMAGE_SUFFIXES = {".bmp", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"}
 
 
 @dataclass(frozen=True)
 class MotSequence:
+    """Pair of frame directory and ground-truth CSV annotation file for one MOT clip."""
+
     name: str
     frames_dir: Path
     annotations: Path
@@ -18,12 +22,15 @@ class MotSequence:
 
 @dataclass(frozen=True)
 class MotDetection:
-    track_id: Optional[int]
+    """Single detection or ground-truth box in ``(x1, y1, x2, y2)`` pixel coordinates."""
+
+    track_id: int | None
     class_id: int
-    box: Tuple[float, float, float, float]
+    box: tuple[float, float, float, float]
 
 
-def _image_directory(sequence_dir: Path) -> Optional[Path]:
+def _image_directory(sequence_dir: Path) -> Path | None:
+    """Locate the directory containing frame images inside a candidate sequence folder."""
     for name in ("img1", "images", "frames"):
         candidate = sequence_dir / name
         if candidate.is_dir():
@@ -33,7 +40,8 @@ def _image_directory(sequence_dir: Path) -> Optional[Path]:
     return None
 
 
-def _sequence_for_annotation(root: Path, annotation: Path) -> Optional[Path]:
+def _sequence_for_annotation(root: Path, annotation: Path) -> Path | None:
+    """Resolve the frame sequence directory matching a ``gt.txt`` or ``<seq>.txt`` file."""
     if annotation.name.lower() == "gt.txt":
         if _image_directory(annotation.parent.parent) is not None:
             return annotation.parent.parent
@@ -57,20 +65,17 @@ def _sequence_for_annotation(root: Path, annotation: Path) -> Optional[Path]:
     return None
 
 
-def discover_mot_sequences(dataset_root: Path) -> List[MotSequence]:
-    """Find VisDrone-MOT annotation/frame pairs in common MOT layouts."""
+def discover_mot_sequences(dataset_root: Path) -> list[MotSequence]:
+    """Discover all valid MOT sequence/annotation pairs under ``dataset_root``."""
     root = Path(dataset_root).expanduser().resolve()
     if not root.is_dir():
-        raise ValueError("MOT dataset directory does not exist: {}".format(root))
+        raise ValueError(f"MOT dataset directory does not exist: {root}")
 
     annotation_files = set(root.rglob("gt.txt"))
-    annotation_dirs = [
-        path for path in root.rglob("annotations") if path.is_dir()
-    ]
-    for annotation_dir in annotation_dirs:
+    for annotation_dir in (p for p in root.rglob("annotations") if p.is_dir()):
         annotation_files.update(annotation_dir.glob("*.txt"))
 
-    sequences: Dict[Path, MotSequence] = {}
+    sequences: dict[Path, MotSequence] = {}
     for annotation in sorted(annotation_files):
         sequence_dir = _sequence_for_annotation(root, annotation)
         if sequence_dir is None:
@@ -95,35 +100,42 @@ def discover_mot_sequences(dataset_root: Path) -> List[MotSequence]:
 
 
 def _frame_number(frame_path: Path, ordinal: int) -> int:
+    """Parse integer frame index from filename stem, falling back to 1-based ordinal."""
     try:
         return int(frame_path.stem)
     except ValueError:
         return ordinal
 
 
-def _frame_sort_key(frame_path: Path) -> Tuple[int, int, str]:
+def _frame_sort_key(frame_path: Path) -> tuple[int, int, str]:
+    """Sort numeric frame filenames chronologically (e.g. ``2.jpg`` before ``10.jpg``)."""
     try:
         return (0, int(frame_path.stem), frame_path.name)
     except ValueError:
         return (1, 0, frame_path.name)
 
 
-def read_mot_annotations(annotation_path: Path) -> Dict[int, List[MotDetection]]:
-    """Read VisDrone MOT CSV labels and map its 1-10 classes to YOLO 0-9."""
-    frames: Dict[int, List[MotDetection]] = {}
+def read_mot_annotations(annotation_path: Path) -> dict[int, list[MotDetection]]:
+    """Parse VisDrone-MOT CSV annotations into ``{frame_number: [MotDetection, ...]}``.
+
+    VisDrone categories ``1..10`` are shifted to 0-based YOLO class IDs ``0..9``;
+    ignored regions (``score <= 0``, ``track_id < 0``, or out-of-range categories)
+    are skipped per the official VisDrone-MOT evaluation protocol.
+    """
+    frames: dict[int, list[MotDetection]] = {}
     with annotation_path.open("r", encoding="utf-8", newline="") as annotation_file:
         for line_number, row in enumerate(csv.reader(annotation_file), start=1):
             if not row or all(not value.strip() for value in row):
                 continue
             if len(row) < 8:
                 raise ValueError(
-                    "Invalid VisDrone-MOT annotation at {}:{}; expected at least 8 columns"
-                    .format(annotation_path, line_number)
+                    f"Invalid VisDrone-MOT annotation at {annotation_path}:{line_number}; "
+                    "expected at least 8 columns"
                 )
             frame_number, track_id = int(row[0]), int(row[1])
             x, y, width, height = map(float, row[2:6])
-            confidence, category = float(row[6]), int(row[7])
-            if confidence <= 0 or track_id < 0 or category < 1 or category > 10:
+            score, category = float(row[6]), int(row[7])
+            if score <= 0 or track_id < 0 or not (1 <= category <= 10):
                 continue
             if width <= 0 or height <= 0:
                 continue
@@ -137,11 +149,12 @@ def read_mot_annotations(annotation_path: Path) -> Dict[int, List[MotDetection]]
     return frames
 
 
-def _prediction_detections(result: Any) -> List[MotDetection]:
+def _prediction_detections(result: Any) -> list[MotDetection]:
+    """Extract tracked detections from one Ultralytics ``Results`` object."""
     boxes = getattr(result, "boxes", None)
     if boxes is None:
         return []
-    detections = []
+    detections: list[MotDetection] = []
     for box in boxes:
         coords = tuple(float(value) for value in box.xyxy[0])
         track_id = getattr(box, "id", None)
@@ -155,7 +168,11 @@ def _prediction_detections(result: Any) -> List[MotDetection]:
     return detections
 
 
-def _iou(first: Tuple[float, float, float, float], second: Tuple[float, float, float, float]) -> float:
+def _iou(
+    first: tuple[float, float, float, float],
+    second: tuple[float, float, float, float],
+) -> float:
+    """Compute Intersection-over-Union between two ``(x1, y1, x2, y2)`` boxes."""
     left = max(first[0], second[0])
     top = max(first[1], second[1])
     right = min(first[2], second[2])
@@ -169,10 +186,17 @@ def _iou(first: Tuple[float, float, float, float], second: Tuple[float, float, f
 
 def _maximum_weight_assignment(
     weights: Sequence[Sequence[float]],
-) -> List[Tuple[int, int]]:
-    """Return a maximum-weight one-to-one assignment for a rectangular matrix."""
-    # Pure-Python Hungarian algorithm to avoid a scipy dependency in lightweight CI/runtime envs;
-    # pads rectangular matrices to square with 0-cost dummies and negates weights to minimize cost.
+) -> list[tuple[int, int]]:
+    """Solve rectangular maximum-weight bipartite matching via the Hungarian algorithm.
+
+    Implementation notes:
+    - Implemented in pure Python so ``model_benchmark`` stays free of ``scipy``.
+    - Converts maximization to minimization by negating ``weights`` and padding
+      rectangular matrices to ``size x size`` with zero-cost dummy entries.
+    - Uses 1-indexed arrays with column ``0`` as a sentinel root for the shortest
+      augmenting path search, maintaining dual potentials ``u`` (rows) and ``v``
+      (columns) such that ``costs[i-1][j-1] - u[i] - v[j] >= 0``.
+    """
     row_count = len(weights)
     column_count = len(weights[0]) if row_count else 0
     size = max(row_count, column_count)
@@ -181,64 +205,66 @@ def _maximum_weight_assignment(
 
     costs = [
         [
-            -weights[row][column]
-            if row < row_count and column < column_count
-            else 0.0
-            for column in range(size)
+            -weights[row][col] if row < row_count and col < column_count else 0.0
+            for col in range(size)
         ]
         for row in range(size)
     ]
     row_potential = [0.0] * (size + 1)
-    column_potential = [0.0] * (size + 1)
-    assigned_row = [0] * (size + 1)
-    previous_column = [0] * (size + 1)
+    col_potential = [0.0] * (size + 1)
+    assigned_row = [0] * (size + 1)  # assigned_row[j] = row matched to column j
+    prev_col = [0] * (size + 1)
 
     for row in range(1, size + 1):
         assigned_row[0] = row
-        current_column = 0
-        minimum_cost = [float("inf")] * (size + 1)
-        used = [False] * (size + 1)
+        cur_col = 0
+        min_slack = [float("inf")] * (size + 1)
+        visited = [False] * (size + 1)
+
+        # Find shortest augmenting path from `row` to an unmatched column.
         while True:
-            used[current_column] = True
-            current_row = assigned_row[current_column]
+            visited[cur_col] = True
+            cur_row = assigned_row[cur_col]
             delta = float("inf")
-            next_column = 0
-            for column in range(1, size + 1):
-                if used[column]:
+            next_col = 0
+
+            for col in range(1, size + 1):
+                if visited[col]:
                     continue
                 reduced_cost = (
-                    costs[current_row - 1][column - 1]
-                    - row_potential[current_row]
-                    - column_potential[column]
+                    costs[cur_row - 1][col - 1] - row_potential[cur_row] - col_potential[col]
                 )
-                if reduced_cost < minimum_cost[column]:
-                    minimum_cost[column] = reduced_cost
-                    previous_column[column] = current_column
-                if minimum_cost[column] < delta:
-                    delta = minimum_cost[column]
-                    next_column = column
-            for column in range(size + 1):
-                if used[column]:
-                    row_potential[assigned_row[column]] += delta
-                    column_potential[column] -= delta
+                if reduced_cost < min_slack[col]:
+                    min_slack[col] = reduced_cost
+                    prev_col[col] = cur_col
+                if min_slack[col] < delta:
+                    delta = min_slack[col]
+                    next_col = col
+
+            # Update dual potentials to introduce at least one new zero-slack edge.
+            for col in range(size + 1):
+                if visited[col]:
+                    row_potential[assigned_row[col]] += delta
+                    col_potential[col] -= delta
                 else:
-                    minimum_cost[column] -= delta
-            current_column = next_column
-            if assigned_row[current_column] == 0:
-                break
-        while True:
-            next_column = previous_column[current_column]
-            assigned_row[current_column] = assigned_row[next_column]
-            current_column = next_column
-            if current_column == 0:
+                    min_slack[col] -= delta
+
+            cur_col = next_col
+            if assigned_row[cur_col] == 0:
                 break
 
-    assignments = []
-    for column in range(1, size + 1):
-        row = assigned_row[column] - 1
-        actual_column = column - 1
-        if row < row_count and actual_column < column_count:
-            assignments.append((row, actual_column))
+        # Flip edges along the augmenting path back to column 0.
+        while cur_col != 0:
+            previous = prev_col[cur_col]
+            assigned_row[cur_col] = assigned_row[previous]
+            cur_col = previous
+
+    assignments: list[tuple[int, int]] = []
+    for col in range(1, size + 1):
+        row_idx = assigned_row[col] - 1
+        col_idx = col - 1
+        if row_idx < row_count and col_idx < column_count:
+            assignments.append((row_idx, col_idx))
     return assignments
 
 
@@ -246,43 +272,49 @@ def _match_detections(
     ground_truth: Sequence[MotDetection],
     predictions: Sequence[MotDetection],
     iou_threshold: float,
-) -> List[Tuple[int, int]]:
+) -> list[tuple[int, int]]:
+    """Globally match same-class GT and predicted boxes with IoU >= ``iou_threshold``.
+
+    Adding ``match_reward = min(|GT|, |Pred|) + 1`` guarantees the assignment first
+    maximizes total matched pairs and breaks ties by higher total IoU.
+    """
     if not ground_truth or not predictions:
         return []
     gt_count = len(ground_truth)
     pred_count = len(predictions)
     match_reward = min(gt_count, pred_count) + 1.0
+
     weights = [[0.0] * pred_count for _ in range(gt_count)]
-    for gt_index, gt in enumerate(ground_truth):
-        for pred_index, prediction in enumerate(predictions):
-            overlap = _iou(gt.box, prediction.box)
-            if gt.class_id == prediction.class_id and overlap >= iou_threshold:
-                weights[gt_index][pred_index] = match_reward + overlap
-    return [
-        (row, column)
-        for row, column in _maximum_weight_assignment(weights)
-        if weights[row][column] > 0
-    ]
+    for gt_idx, gt in enumerate(ground_truth):
+        for pred_idx, pred in enumerate(predictions):
+            overlap = _iou(gt.box, pred.box)
+            if gt.class_id == pred.class_id and overlap >= iou_threshold:
+                weights[gt_idx][pred_idx] = match_reward + overlap
+
+    return [(row, col) for row, col in _maximum_weight_assignment(weights) if weights[row][col] > 0]
 
 
 def _id_true_positives(
-    identity_matches: Dict[Tuple[Tuple[str, int], Tuple[str, int]], int],
-    gt_identities: Sequence[Tuple[str, int]],
-    pred_identities: Sequence[Tuple[str, int]],
+    identity_matches: dict[tuple[tuple[str, int], tuple[str, int]], int],
+    gt_identities: Sequence[tuple[str, int]],
+    pred_identities: Sequence[tuple[str, int]],
 ) -> int:
+    """Compute optimal global IDTP across all GT and predicted track identities (for IDF1)."""
     if not gt_identities or not pred_identities:
         return 0
     weights = [
-        [
-            identity_matches.get((gt_identity, pred_identity), 0)
-            for pred_identity in pred_identities
-        ]
-        for gt_identity in gt_identities
+        [identity_matches.get((gt_id, pred_id), 0) for pred_id in pred_identities]
+        for gt_id in gt_identities
     ]
-    return sum(
-        weights[row][column]
-        for row, column in _maximum_weight_assignment(weights)
-    )
+    return sum(weights[row][col] for row, col in _maximum_weight_assignment(weights))
+
+
+def _reset_tracker_state(model: Any) -> None:
+    """Reset Ultralytics persistent tracker state between independent video sequences."""
+    predictor = getattr(model, "predictor", None)
+    if predictor is not None:
+        for sequence_tracker in getattr(predictor, "trackers", []):
+            sequence_tracker.reset()
 
 
 def evaluate_mot_sequences(
@@ -290,47 +322,45 @@ def evaluate_mot_sequences(
     dataset_root: Path,
     *,
     tracker: str,
-    imgsz: int,
+    imgsz: int | tuple[int, int],
     device: str,
     conf: float,
     iou: float,
-    quantize: Optional[int],
     match_iou: float = 0.5,
-) -> Dict[str, Any]:
-    """Run a persistent tracker over each sequence and calculate MOT metrics."""
+) -> dict[str, Any]:
+    """Run persistent tracking across every sequence in ``dataset_root`` and compute MOTA & IDF1.
+
+    Metrics returned:
+    - **MOTA** = ``1 - (FN + FP + IDSW) / GT`` (sensitive to detection FPs, misses, and switches).
+    - **IDF1** = ``2 * IDTP / (2 * IDTP + IDFP + IDFN)`` (measures long-term ID consistency).
+    """
     sequences = discover_mot_sequences(dataset_root)
     true_positives = false_positives = false_negatives = id_switches = 0
     total_gt = total_predictions = frame_count = 0
-    last_prediction_by_gt: Dict[Tuple[str, int], int] = {}
-    identity_matches: Dict[Tuple[Tuple[str, int], Tuple[str, int]], int] = {}
+    last_prediction_by_gt: dict[tuple[str, int], int] = {}
+    identity_matches: dict[tuple[tuple[str, int], tuple[str, int]], int] = {}
     gt_identities = set()
     pred_identities = set()
 
     for sequence in sequences:
         annotations = read_mot_annotations(sequence.annotations)
         image_paths = sorted(
-            (
-                path
-                for path in sequence.frames_dir.iterdir()
-                if path.suffix.lower() in IMAGE_SUFFIXES
-            ),
+            (p for p in sequence.frames_dir.iterdir() if p.suffix.lower() in IMAGE_SUFFIXES),
             key=_frame_sort_key,
         )
         frames_by_name = {
-            image_path.name: _frame_number(image_path, ordinal)
-            for ordinal, image_path in enumerate(image_paths, start=1)
+            path.name: _frame_number(path, ordinal)
+            for ordinal, path in enumerate(image_paths, start=1)
         }
-        missing_frames = set(annotations) - set(frames_by_name.values())
-        if missing_frames:
+        missing = set(annotations) - set(frames_by_name.values())
+        if missing:
+            sample = ", ".join(map(str, sorted(missing)[:5]))
             raise ValueError(
-                "Ground-truth annotations reference missing frames in sequence '{}': {}"
-                .format(sequence.name, ", ".join(map(str, sorted(missing_frames)[:5])))
+                f"Ground-truth annotations reference missing frames in '{sequence.name}': {sample}"
             )
+
+        _reset_tracker_state(model)
         processed = 0
-        predictor = getattr(model, "predictor", None)
-        if predictor is not None:
-            for sequence_tracker in getattr(predictor, "trackers", []):
-                sequence_tracker.reset()
 
         for image_path in image_paths:
             results = model.track(
@@ -341,67 +371,57 @@ def evaluate_mot_sequences(
                 device=device,
                 conf=conf,
                 iou=iou,
-                quantize=quantize,
                 verbose=False,
                 save=False,
             )
             if not results:
-                raise ValueError(
-                    "Tracker returned no result for frame '{}'".format(image_path)
-                )
+                raise ValueError(f"Tracker returned no result for frame '{image_path}'")
+
             for result in results:
-                result_path = Path(str(result.path)).name
-                if result_path not in frames_by_name:
+                result_name = Path(str(result.path)).name
+                if result_name not in frames_by_name:
                     raise ValueError(
-                        "Tracker returned unexpected frame '{}' for sequence '{}'".format(
-                            result_path, sequence.name
-                        )
+                        f"Tracker returned unexpected frame '{result_name}' for '{sequence.name}'"
                     )
-                frame_number = frames_by_name[result_path]
+                frame_number = frames_by_name[result_name]
                 gt = annotations.get(frame_number, [])
-                predictions = _prediction_detections(result)
-                matches = _match_detections(gt, predictions, match_iou)
+                preds = _prediction_detections(result)
+                matches = _match_detections(gt, preds, match_iou)
+
                 frame_count += 1
                 processed += 1
                 total_gt += len(gt)
-                total_predictions += len(predictions)
+                total_predictions += len(preds)
                 true_positives += len(matches)
                 false_negatives += len(gt) - len(matches)
-                false_positives += len(predictions) - len(matches)
+                false_positives += len(preds) - len(matches)
 
-                for gt_index, prediction_index in matches:
-                    gt_track_id = gt[gt_index].track_id
-                    prediction_id = predictions[prediction_index].track_id
-                    if gt_track_id is None or prediction_id is None:
+                for gt_idx, pred_idx in matches:
+                    gt_tid = gt[gt_idx].track_id
+                    pred_tid = preds[pred_idx].track_id
+                    if gt_tid is None or pred_tid is None:
                         continue
-                    gt_identity = (sequence.name, gt_track_id)
-                    pred_identity = (sequence.name, prediction_id)
+                    gt_identity = (sequence.name, gt_tid)
+                    pred_identity = (sequence.name, pred_tid)
                     gt_identities.add(gt_identity)
                     pred_identities.add(pred_identity)
                     identity_matches[(gt_identity, pred_identity)] = (
                         identity_matches.get((gt_identity, pred_identity), 0) + 1
                     )
-                    previous_prediction = last_prediction_by_gt.get(gt_identity)
-                    if (
-                        previous_prediction is not None
-                        and previous_prediction != prediction_id
-                    ):
+                    previous = last_prediction_by_gt.get(gt_identity)
+                    if previous is not None and previous != pred_tid:
                         id_switches += 1
-                    last_prediction_by_gt[gt_identity] = prediction_id
+                    last_prediction_by_gt[gt_identity] = pred_tid
 
         if processed != len(image_paths):
             raise ValueError(
-                "Tracker processed {} of {} frames in sequence '{}'".format(
-                    processed, len(image_paths), sequence.name
-                )
+                f"Tracker processed {processed} of {len(image_paths)} frames in '{sequence.name}'"
             )
 
-    id_true_positives = _id_true_positives(
-        identity_matches, sorted(gt_identities), sorted(pred_identities)
-    )
-    id_false_positives = total_predictions - id_true_positives
-    id_false_negatives = total_gt - id_true_positives
-    id_denominator = 2 * id_true_positives + id_false_positives + id_false_negatives
+    id_tp = _id_true_positives(identity_matches, sorted(gt_identities), sorted(pred_identities))
+    id_fp = total_predictions - id_tp
+    id_fn = total_gt - id_tp
+    id_denom = 2 * id_tp + id_fp + id_fn
 
     return {
         "status": "evaluated",
@@ -413,16 +433,13 @@ def evaluate_mot_sequences(
         "false_positives": false_positives,
         "false_negatives": false_negatives,
         "id_switches": id_switches,
-        "mota": (
-            1.0 - (false_negatives + false_positives + id_switches) / total_gt
-            if total_gt
-            else None
-        ),
-        "id_true_positives": id_true_positives,
-        "id_false_positives": id_false_positives,
-        "id_false_negatives": id_false_negatives,
-        "idf1": (
-            2.0 * id_true_positives / id_denominator if id_denominator else None
-        ),
+        "mota": 1.0 - (false_negatives + false_positives + id_switches) / total_gt
+        if total_gt
+        else None,
+        "id_true_positives": id_tp,
+        "id_false_positives": id_fp,
+        "id_false_negatives": id_fn,
+        "idf1": 2.0 * id_tp / id_denom if id_denom else None,
         "match_iou_threshold": match_iou,
+        "tracking_conf": conf,
     }

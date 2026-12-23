@@ -69,9 +69,8 @@ class MotEvaluationTests(unittest.TestCase):
             tracker="bytetrack.yaml",
             imgsz=640,
             device="cpu",
-            conf=0.001,
+            conf=0.1,
             iou=0.7,
-            quantize=None,
         )
 
         self.assertEqual(len(model.calls), 2)
@@ -99,9 +98,8 @@ class MotEvaluationTests(unittest.TestCase):
             tracker="bytetrack.yaml",
             imgsz=640,
             device="cpu",
-            conf=0.001,
+            conf=0.1,
             iou=0.7,
-            quantize=None,
         )
 
         self.assertEqual(metrics["id_switches"], 1)

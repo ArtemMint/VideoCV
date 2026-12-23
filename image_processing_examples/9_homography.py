@@ -1,15 +1,13 @@
-from __future__ import print_function
-
 import cv2 as cv
 import numpy as np
 
 cap = cv.VideoCapture(0)
 
-gray1 = cv.imread('files/img1.jpeg', cv.IMREAD_GRAYSCALE)
-gray2 = cv.imread('files/img2.jpeg', cv.IMREAD_GRAYSCALE)
+gray1 = cv.imread("files/img1.jpeg", cv.IMREAD_GRAYSCALE)
+gray2 = cv.imread("files/img2.jpeg", cv.IMREAD_GRAYSCALE)
 
 if gray1 is None or gray2 is None:
-    print('Could not open or find the image!')
+    print("Could not open or find the image!")
     exit(0)
 
 # Resize the images by half to speed up the processing
@@ -40,7 +38,8 @@ img_matches = cv.drawMatches(
     keypoints2,
     good_matches,
     None,
-    flags=cv.DRAW_MATCHES_FLAGS_NOT_DRAW_SINGLE_POINTS)
+    flags=cv.DRAW_MATCHES_FLAGS_NOT_DRAW_SINGLE_POINTS,
+)
 
 
 # -- Localize the object
@@ -54,14 +53,14 @@ for i in range(len(good_matches)):
     scene[i, 1] = keypoints2[good_matches[i].trainIdx].pt[1]
 
 
-print('Object points:')
+print("Object points:")
 print(obj)
-print('Scene points:')
+print("Scene points:")
 print(scene)
 
 H, _ = cv.findHomography(obj, scene, cv.RANSAC)
 
-print('Homography matrix:')
+print("Homography matrix:")
 print(H)
 
 # -- Get the corners from the image_1 ( the object to be "detected" )
@@ -77,8 +76,10 @@ obj_corners[3, 0, 1] = gray1.shape[0]
 
 scene_corners = cv.perspectiveTransform(obj_corners, H)
 
-cv.polylines(img_matches, [np.int32(scene_corners) + (gray1.shape[1], 0)], True, (0, 255, 0), 1, cv.LINE_AA)
+cv.polylines(
+    img_matches, [np.int32(scene_corners) + (gray1.shape[1], 0)], True, (0, 255, 0), 1, cv.LINE_AA
+)
 
-cv.imshow('Good Matches & Object detection', img_matches)
+cv.imshow("Good Matches & Object detection", img_matches)
 
 cv.waitKey()

@@ -7,54 +7,51 @@
 | Module | Path | Status | Notes |
 | --- | --- | --- | --- |
 | C++23 `tracker_ops` | `cpp/`, `tracker_ops.pyi`, `CMakeLists.txt` | `Stable` | 4 exports (`FrameRingBuffer`, `FramePipeline`, `render_roi_zoom`, `combine_and_annotate`), 0 warnings (Release & Debug+ASan) |
-| Tracker / GStreamer / HUD | `Tracker/controller.py` | `Needs Fix` | Core pipeline works, but has a race condition when `frame_processor` mutates frames in-place |
-| MotionRecorder | `VideoRecorder/motion_recorder.py` | `Stable` | Pre-event ring buffer (`FrameRingBuffer` or `deque` fallback) works; minor locking gaps |
+| Tracker / GStreamer / HUD | `Tracker/` (`runtime.py`, `pid.py`, `overlay.py`, `controller.py`) | `Stable` | Modularized; fixed in-place `frame_processor` race condition and aligned `INTER_LINEAR` fallback |
 | MavLinkCTRL | `MavLinkCTRL/controller.py` | `In Progress` | Covered by 5 mock tests; wait loops lack overall timeouts/cancellation |
-| YOLO Benchmark | `model_benchmark/` | `Stable` | DET + VisDrone-MOT (MOTA/IDF1), HTML/JSON reports, 33 tests |
-| Root Scripts (working) | `main.py`, `run_video_processing.py`, `frame_ring_buffer.py`, `bench_tracker_ops.py` | `Stable` | `frame_ring_buffer.py` has unused `fps` variable; `video_stream.py` duplicates `run_video_processing.py` |
-| Experimental YOLO Scripts | `yolo_drone_*.py`, `yolo_custom_trainer.py` | `Needs Fix` | Hardcode missing local weights/videos or remote URLs; uncommitted local edits in 2 files |
+| YOLO Benchmark (CPU) | `model_benchmark/` (`config.py`, `metrics.py`, `profiler.py`, `runner.py`, `mot.py`, `report.py`, `cli.py`) | `Stable` | Simplified for CPU edge simulation: `tracking_conf=0.1`, rectangular `imgsz`, p50/p95/p99, JSON + Markdown summary |
+| Root Entrypoints | `main.py`, `run_video_processing.py`, `frame_ring_buffer.py`, `bench_tracker_ops.py` | `Stable` | Broken/duplicate root scripts and `VideoRecorder/` removed |
+| Quality Gates & CI | `.github/workflows/ci.yml`, `pyproject.toml` | `Stable` | Ruff lint/format, Mypy typecheck, Release `-Werror` + unit tests, Debug+ASan/UBSan C++ tests |
 
-**Latest Verified Run (2026-12-19):**
-- **Build:** `cmake --build build -j` (Release, GCC 13.3, OpenCV 4.6, pybind11 3.1) — **OK**; Debug + `-DENABLE_ASAN=ON` — **OK**.
-- **Tests:** `Tracker/tests` — **45/45 OK** (0.41s); `model_benchmark/tests` — **33/33 OK** (0.22s); total **78/78 OK**.
-- **Micro-benchmark (`bench_tracker_ops.py`, 640x480x3, 200 iters):** `push` p50 `114 us` / p95 `717 us`; `get_as_batch` p50 `20.4 us` / p95 `22.3 us`; `FramePipeline.process` p50 `6.0 ms` / p95 `8.8 ms`; `render_roi_zoom` p50 `450 us`; `combine_and_annotate` p50 `414 us`.
+**Latest Verified Run (2026-12-23):**
+- **Lint & Typecheck:** `ruff check .` (0 issues), `ruff format --check .` (56 files formatted), `mypy` (0 issues across 28 files).
+- **Tests:** `Tracker/tests` — **44/44 OK** (0.34s); `model_benchmark/tests` — **32/32 OK** (0.23s); total **76/76 OK**; `tracker_ops` Release & Debug+ASan/UBSan (`-Werror`) green.
+- **Entrypoints:** `py_compile` clean across `main.py`, `run_video_processing.py`, `frame_ring_buffer.py`, `bench_tracker_ops.py`.
+- **Previous Micro-benchmark (`bench_tracker_ops.py`, 640x480x3, 200 iters):** `push` p50 `114 us` / p95 `717 us`; `get_as_batch` p50 `20.4 us` / p95 `22.3 us`; `FramePipeline.process` p50 `6.0 ms` / p95 `8.8 ms`; `render_roi_zoom` p50 `450 us`; `combine_and_annotate` p50 `414 us`.
 
 ---
 
 ## 2. Done / Changelog
 
-- **2026-12-19** — Completed full project audit; restructured `README.md`, updated `docs/QUICKSTART.md`, `docs/MODEL_BENCHMARK.md`, and `AGENTS.md`; created `STATUS.md`.
-- **2026-12-19 (`f16f2c6`)** — Improved `DroneController` mode handling, `CameraTracker` telemetry checks, and `VideoWriter` dimensions in `yolo_drone_segment_track.py`.
-- **2026-12-19 (`5706114`)** — Added `Tracker/tests/test_tracker_ops.py` (10 tests) and `test_extensions.py` (10 tests), `ENABLE_ASAN` option in `CMakeLists.txt`, `bench_tracker_ops.py`, exported `render_roi_zoom` and `combine_and_annotate` in `main_bindings.cpp`, added pre-event ring buffer to `MotionRecorder` and HUD/stats to `CameraTracker`.
-- **2026-12-19 (`429ffb7`, `8657aa4`)** — Migrated Python environment to `uv` (`pyproject.toml`, `uv.lock`, system Python 3.12 + `--system-site-packages`).
-- **2026-12-19 (`6046280`)** — Refactored `FrameRingBuffer` (2-slot `m_pool`, refcount checks, `copyTo` outside mutex) and `FramePipeline` (in-place with `PyBUF_WRITABLE`).
-- **2026-10-31 (`12a0fdb`, `9fe8cf8`)** — Added VisDrone-MOT support (MOTA/IDF1), dataset preparation, and resource profiling in `model_benchmark`.
+- **2026-12-23** — Added automated code verification & GitHub Actions CI:
+  - Configured Ruff (`E`, `F`, `W`, `I`, `B`, `UP` + formatter) and Mypy (`Tracker`, `model_benchmark`, `MavLinkCTRL`, `tracker_ops.pyi`) in `pyproject.toml`; added `pymavlink`, `ruff`, and `mypy` to the `ci` dependency group.
+  - Resolved all baseline lint, formatting, and static typing issues (including `frame_processor` returning `np.ndarray | None` and `telemetry` accepting `None` values).
+  - Added `.github/workflows/ci.yml` with three jobs: `lint-and-typecheck`, `build-and-test` (Release `-Werror` + 76 unit tests + `py_compile`), and `cpp-asan` (Debug+ASan/UBSan `-Werror` C++ tests).
+- **2026-12-23** — Architectural cleanup & documentation pass:
+  - Dropped `VideoRecorder/` and broken/duplicate root scripts (`yolo_drone_segment_track.py`, `yolo_drone_video.py`, `yolo_custom_trainer.py`, `video_stream.py`); cleaned unused `fps` in `frame_ring_buffer.py`.
+  - Split `Tracker/controller.py` into `Tracker/runtime.py`, `Tracker/pid.py`, `Tracker/overlay.py`, and `Tracker/controller.py`; fixed in-place `frame_processor` race condition (and `None` return handling) with regression test; aligned Python `render_roi_zoom` fallback to `INTER_LINEAR`.
+  - Simplified & modularized `model_benchmark/` for CPU-only edge benchmarking (`metrics.py`, `profiler.py`, lean `runner.py`, JSON + Markdown `report.py`, local-archive `mot_dataset.py`), dropped GPU/NVML/HTML/Pareto/acceptance-gate bloat, added `tracking_conf=0.1`, rectangular `imgsz` support, `quantize=8`, and `p99_ms` reporting.
+  - Created `ROADMAP.md` and updated `AGENTS.md` for pair-programming mentor workflow.
+- **2026-12-19** — Completed initial project audit, `uv` migration, `tracker_ops` C++23 refactor (`m_pool` refcount safety, `ENABLE_ASAN`), and `bench_tracker_ops.py`.
 
 ---
 
 ## 3. Known Issues
 
-1. **Race condition with in-place `frame_processor`** — `Tracker/controller.py:657-679`: `on_new_sample()` stores `self._latest_frame = frame` under `frame_lock`, then passes the same `frame` object to `self.frame_processor(frame)`. An in-place processor (e.g., `tracker_ops.FramePipeline.process`) can mutate the frame while `yolo_worker()` concurrently copies/infers on it.
-2. **C++ vs Python `render_roi_zoom` discrepancies** — `cpp/bindings/main_bindings.cpp:45-118` vs `Tracker/controller.py:121-197`:
-   - C++ uses `cv::INTER_LINEAR` (`:101`), while Python fallback uses `cv2.INTER_CUBIC` (`:176`).
-   - C++ accepts only `py::list` (`:47`), rejecting `tuple`; `t[6].cast<int>()` (`:73`) throws `RuntimeError` (`cast_error`) if a track ID is `None`.
-3. **Memory retention after `FrameRingBuffer::clear()`** — `cpp/src/FrameRingBuffer.cpp:27-34`: resets only `m_head` and `m_size`, keeping up to `m_capacity` old `cv::Mat` buffers allocated in `m_buffer` until overwritten by future `push()` calls. (Safe, no corruption, but retains RAM.)
-4. **Unsynchronized state access in `MotionRecorder`** — `VideoRecorder/motion_recorder.py:173,177-179`: `is_recording` is read without `self._lock`; when `tracker_ops` is unavailable, fallback `deque` (`:57`) is not lock-protected between `buffer_frame()` and `start_recording()`.
-5. **Unbounded wait loops in `MavLinkCTRL`** — `MavLinkCTRL/controller.py:41-47,64-72,91-105,169-182,378-401`: `_wait_mode`, `_wait_altitude`, `_wait_location`, `wait_gps_fix`, and `smart_patrol` loop indefinitely without an overall timeout or cancellation event.
-6. **ASan + OpenVINO / editable `.pth` caveat** — `Tracker/controller.py:43-48`: `LD_PRELOAD=libasan.so` without `libstdc++.so.6` aborts inside `ov::Core().available_devices` (`CHECK failed: real___cxa_throw != 0`); `_editable_skbc_tracker_ops.pth` overrides `PYTHONPATH` when testing out-of-tree `.so` builds.
-7. **Broken experimental scripts & minor dead code** — `yolo_drone_segment_track.py:5,14-15,20` and `yolo_custom_trainer.py:59,71` reference missing files; `frame_ring_buffer.py:34-36` computes an unused `fps` variable; `.github/workflows/` is empty (no CI).
+1. **Aspect-ratio distortion in GStreamer capture** — `Tracker/controller.py`: `_build_capture_pipeline_desc()` defaults to `(640, 640)` without `videoscale add-borders=true`, stretching 16:9 HD feeds into squares.
+2. **C++ `render_roi_zoom` input edge cases** — `cpp/bindings/main_bindings.cpp:45-118`: accepts only `py::list` (rejects `tuple`), and `t[6].cast<int>()` throws if track ID is `None`; crops are stretched to square instead of aspect-preserving letterbox.
+3. **Memory retention after `FrameRingBuffer::clear()`** — `cpp/src/FrameRingBuffer.cpp:27-34`: resets only `m_head` and `m_size`, keeping allocated `cv::Mat` slots until overwritten.
+4. **Unbounded wait loops in `MavLinkCTRL`** — `MavLinkCTRL/controller.py`: `_wait_mode`, `_wait_altitude`, `_wait_location`, `wait_gps_fix`, and `smart_patrol` lack overall timeouts/cancellation.
 
 ---
 
 ## 4. TODO / Next Steps
 
-- [ ] **Fix race condition in `CameraTracker.on_new_sample()` (`Tracker/controller.py:657-679`)**
-  - *DoD:* `frame_processor` cannot mutate `self._latest_frame` read by `yolo_worker` (copy before `frame_processor` or isolate buffer); add an in-place `FramePipeline.process` regression test in `Tracker/tests/test_controller.py`.
-- [ ] **Align C++ `render_roi_zoom` with Python fallback & add edge-case tests (`cpp/bindings/main_bindings.cpp:45-118`, `Tracker/tests/test_tracker_ops.py`)**
-  - *DoD:* align interpolation mode (`INTER_LINEAR` vs `INTER_CUBIC`), accept `py::sequence`, safely skip invalid track IDs (`None`), and cover `(H, W, 1)`, `zoom_size > frame`, `tuple`, and malformed tracks in tests.
-- [ ] **Add timeouts/cancellation to `DroneController` and locking to `MotionRecorder` (`MavLinkCTRL/controller.py`, `VideoRecorder/motion_recorder.py`)**
-  - *DoD:* `_wait_*` / `wait_gps_fix` accept `timeout` raising `TimeoutError`; `MotionRecorder` guards `is_recording` and fallback `deque` under `_lock`; add unit tests in `Tracker/tests/test_extensions.py`.
-- [ ] **Add GitHub Actions CI workflow (`.github/workflows/ci.yml`)**
-  - *DoD:* builds `tracker_ops` (Release + ASan) and runs all 78+ unit tests automatically on push/PR.
-- [ ] **Clean up root scripts**
-  - *DoD:* remove or relocate broken `yolo_drone_*.py` / `yolo_custom_trainer.py`, drop unused `fps` in `frame_ring_buffer.py`, and deduplicate `video_stream.py` vs `run_video_processing.py`.
+- [ ] **Run VisDrone-MOT baseline with `tracking_conf=0.1` (`model_benchmark/config.visdrone-mot.example.json`)**
+  - *DoD:* Measure `MOTA`, `IDF1`, `FP`, `IDSW` vs. previous `conf=0.001` baseline (`MOTA=0.078`), then sweep `tracking_conf ∈ {0.1, 0.2, 0.3}`.
+- [ ] **HD 30/60 FPS CPU optimization (`imgsz` + OpenVINO INT8 PTQ + 16:9 rectangular input)**
+  - *DoD:* Benchmark `yolo26n` OpenVINO FP16 vs. INT8 across `640×640` and `384×640` on `datasets/VisDrone` + `VisDrone-MOT` (track mAP50-95, MOTA, p50/p95/p99 latency, FPS, CPU %).
+- [ ] **Decoupled HD tracking & geometry fixes (`Tracker/`)**
+  - *DoD:* Add aspect-preserving capture (`1280×720` / letterbox) and asynchronous detection + lightweight track coasting so HD stream runs at 30/60 FPS with low CPU load.
+- [x] **Add GitHub Actions CI workflow (`.github/workflows/ci.yml`)**
+  - *DoD:* Builds `tracker_ops` (Release `-Werror` and Debug+ASan/UBSan), runs Ruff + Mypy, and runs all 76+ unit tests automatically on push/PR.

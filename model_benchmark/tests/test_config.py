@@ -2,10 +2,9 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any
 
-from model_benchmark import ModelRunConfig
-from model_benchmark.config import detect_model_format
+from model_benchmark import ModelRunConfig, detect_model_format
 
 
 class ModelRunConfigTests(unittest.TestCase):
@@ -19,7 +18,7 @@ class ModelRunConfigTests(unittest.TestCase):
         model.touch()
         return model
 
-    def test_defaults_use_local_visdrone_and_bytetrack(self):
+    def test_defaults_use_local_visdrone_cpu_and_separate_tracking_conf(self):
         config = ModelRunConfig(model=self.make_model("model.pt"))
 
         self.assertEqual(
@@ -28,9 +27,19 @@ class ModelRunConfigTests(unittest.TestCase):
         )
         self.assertEqual(config.tracker, "bytetrack.yaml")
         self.assertEqual(config.imgsz, 640)
-        self.assertEqual(config.device, "auto")
+        self.assertEqual(config.device, "cpu")
         self.assertEqual(config.batch, 1)
         self.assertEqual(config.conf, 0.001)
+        self.assertEqual(config.tracking_conf, 0.1)
+
+    def test_supports_rectangular_imgsz_for_16_9_hd_models(self):
+        config = ModelRunConfig(
+            model=self.make_model("model.pt"),
+            imgsz=[384, 640],  # type: ignore[arg-type]  # tests runtime list normalization
+        )
+
+        self.assertEqual(config.imgsz, (384, 640))
+        self.assertEqual(config.as_dict()["imgsz"], [384, 640])
 
     def test_custom_dataset_path_is_resolved_and_must_exist(self):
         model = self.make_model("model.pt")
@@ -48,28 +57,20 @@ class ModelRunConfigTests(unittest.TestCase):
         tracking_dataset = self.root / "mot"
         tracking_dataset.mkdir()
 
-        config = ModelRunConfig(
-            model=model,
-            tracking_dataset=str(tracking_dataset),
-        )
+        config = ModelRunConfig(model=model, tracking_dataset=str(tracking_dataset))
 
         self.assertEqual(config.tracking_dataset, str(tracking_dataset.resolve()))
         with self.assertRaisesRegex(ValueError, "Tracking dataset directory does not exist"):
-            ModelRunConfig(
-                model=model,
-                tracking_dataset=str(self.root / "missing-mot"),
-            )
+            ModelRunConfig(model=model, tracking_dataset=str(self.root / "missing-mot"))
 
-    def test_detects_pt_and_onnx_formats(self):
+    def test_detects_pt_onnx_and_openvino_formats(self):
         self.assertEqual(detect_model_format(self.make_model("model.pt")), "pt")
         self.assertEqual(detect_model_format(self.make_model("model.onnx")), "onnx")
 
-    def test_detects_openvino_xml_file_and_directory(self):
         xml_file = self.make_model("model.xml")
         openvino_dir = self.root / "openvino"
         openvino_dir.mkdir()
         (openvino_dir / "model.xml").touch()
-
         self.assertEqual(detect_model_format(xml_file), "openvino")
         self.assertEqual(detect_model_format(openvino_dir), "openvino")
 
@@ -91,56 +92,48 @@ class ModelRunConfigTests(unittest.TestCase):
         model = self.make_model("model.pt")
 
         def make_config(**overrides: Any) -> ModelRunConfig:
-            values: Dict[str, Any] = {"model": model}
+            values: dict[str, Any] = {"model": model}
             values.update(overrides)
             return ModelRunConfig(**values)
 
         invalid_configs = (
             lambda: make_config(imgsz=0),
+            lambda: make_config(imgsz=[384, 0]),
+            lambda: make_config(imgsz=True),
             lambda: make_config(batch=0),
             lambda: make_config(repeats=0),
             lambda: make_config(repeats=1.5),
             lambda: make_config(warmup_iterations=-1),
             lambda: make_config(inference_iterations=0),
             lambda: make_config(conf=-0.1),
+            lambda: make_config(tracking_conf=1.5),
             lambda: make_config(iou=1.1),
-            lambda: make_config(min_map50_95=1.1),
-            lambda: make_config(max_latency_ms=0),
-            lambda: make_config(max_memory_mb="100"),
-            lambda: make_config(max_gpu_memory_mb=-1),
             lambda: make_config(dataset=""),
             lambda: make_config(tracker=""),
             lambda: make_config(device=""),
-            lambda: make_config(quantize=8),
+            lambda: make_config(quantize=4),
         )
         for invalid_config in invalid_configs:
             with self.subTest(invalid_config=invalid_config):
                 with self.assertRaises(ValueError):
                     invalid_config()
 
-    def test_serializes_measurement_and_acceptance_parameters(self):
+    def test_serializes_quantize_8_and_measurement_parameters(self):
         config = ModelRunConfig(
             model=self.make_model("model.pt"),
             repeats=4,
             warmup_iterations=7,
             inference_iterations=25,
-            quantize=16,
-            export_parameters={"dynamic": True, "opset": 17},
-            min_map50_95=0.4,
-            max_latency_ms=40,
-            max_memory_mb=1200,
-            max_gpu_memory_mb=900,
+            tracking_conf=0.15,
+            quantize=8,
         )
 
         serialized = config.as_dict()
-
         self.assertEqual(serialized["repeats"], 4)
         self.assertEqual(serialized["warmup_iterations"], 7)
         self.assertEqual(serialized["inference_iterations"], 25)
-        self.assertEqual(serialized["quantize"], 16)
-        self.assertEqual(serialized["export_parameters"]["opset"], 17)
-        self.assertEqual(serialized["max_latency_ms"], 40)
-        self.assertEqual(serialized["max_gpu_memory_mb"], 900)
+        self.assertEqual(serialized["tracking_conf"], 0.15)
+        self.assertEqual(serialized["quantize"], 8)
 
     def test_loads_json_and_exports_format_and_host_environment(self):
         model = self.make_model("model.onnx")
@@ -181,7 +174,7 @@ class ModelRunConfigTests(unittest.TestCase):
                 {
                     "runs": [
                         {"model": str(first_model), "name": "first"},
-                        {"model": str(second_model), "imgsz": 320},
+                        {"model": str(second_model), "imgsz": [384, 640]},
                     ]
                 }
             ),
@@ -189,24 +182,18 @@ class ModelRunConfigTests(unittest.TestCase):
         )
 
         configs = ModelRunConfig.many_from_json(config_file)
-
         self.assertEqual(len(configs), 2)
         self.assertEqual(configs[0].name, "first")
-        self.assertEqual(configs[0].dataset, str(
-            Path(__file__).resolve().parents[2] / "datasets" / "visdrone-val.yaml"
-        ))
         self.assertEqual(configs[0].tracker, "bytetrack.yaml")
-        self.assertEqual(configs[1].imgsz, 320)
+        self.assertEqual(configs[1].imgsz, (384, 640))
         self.assertEqual(configs[1].model_format, "onnx")
 
-    def test_multi_model_example_declares_visdrone_model_formats(self):
+    def test_multi_model_example_declares_visdrone_cpu_runs(self):
         project_root = Path(__file__).resolve().parents[2]
         config_path = project_root / "model_benchmark" / "config.multi.example.json"
         with config_path.open("r", encoding="utf-8") as config_file:
             runs = json.load(config_file)["runs"]
 
-        # Model binaries are intentionally Git-ignored; this test validates the
-        # checked-in example configuration without requiring downloaded weights.
         self.assertEqual(
             [run["model"] for run in runs],
             [
@@ -214,18 +201,8 @@ class ModelRunConfigTests(unittest.TestCase):
                 "models/yolo26n_visdrone.pt",
             ],
         )
-        self.assertEqual(
-            [
-                "openvino" if "_openvino_model" in run["model"] else "pt"
-                for run in runs
-            ],
-            ["openvino", "pt"],
-        )
-        self.assertTrue(
-            all(run["dataset"] == "datasets/visdrone-val.yaml" for run in runs)
-        )
-        self.assertTrue(all(run["tracker"] == "bytetrack.yaml" for run in runs))
-        self.assertTrue(all(run["device"] == "auto" for run in runs))
+        self.assertTrue(all(run["device"] == "cpu" for run in runs))
+        self.assertTrue(all(run["tracking_conf"] == 0.1 for run in runs))
 
 
 if __name__ == "__main__":

@@ -1,65 +1,58 @@
+"""Command-line interface for running YOLO CPU benchmarks and preparing datasets."""
+
+from __future__ import annotations
+
 import argparse
-from dataclasses import replace
 import sys
 import zipfile
+from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
-from typing import List, Optional, Sequence
 
 from .config import ModelRunConfig
+from .mot_dataset import VISDRONE_MOT_ROOT, prepare_visdrone_mot
 from .report import write_summary_report
 from .runner import run_one
-from .mot_dataset import VISDRONE_MOT_ROOT, prepare_visdrone_mot
 from .visdrone import prepare_visdrone_val
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Build the ``model_benchmark`` CLI argument parser."""
     parser = argparse.ArgumentParser(
-        description="Evaluate one or more YOLO models on the configured dataset."
+        description="Evaluate one or more YOLO models on CPU (DET, MOT, latency, and load)."
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
-    run_parser = subparsers.add_parser("run", help="run model validation benchmarks")
+
+    run_parser = subparsers.add_parser("run", help="run model validation and latency benchmarks")
     run_parser.add_argument("config", type=Path, help="single-run or multi-run JSON file")
     run_parser.add_argument(
-        "--output", type=Path, default=Path("model_benchmark_results"),
-        help="directory for per-model and summary reports",
+        "--output",
+        type=Path,
+        default=Path("model_benchmark_results"),
+        help="directory for per-model JSON and summary reports",
+    )
+    run_parser.add_argument("--repeats", type=int, help="override latency measurement repeats")
+    run_parser.add_argument("--warmup-iterations", type=int, help="override untimed warmup calls")
+    run_parser.add_argument(
+        "--inference-iterations", type=int, help="override timed predict() calls per repeat"
     )
     run_parser.add_argument(
-        "--repeats", type=int, help="override validation and measurement repetitions",
+        "--tracking-conf", type=float, help="override MOT tracking confidence threshold"
     )
-    run_parser.add_argument(
-        "--warmup-iterations", type=int, help="override measured-model warm-up calls",
-    )
-    run_parser.add_argument(
-        "--inference-iterations", type=int,
-        help="override timed predict calls per repetition",
-    )
-    run_parser.add_argument(
-        "--min-map50-95", type=float, help="minimum acceptable mAP50-95",
-    )
-    run_parser.add_argument(
-        "--max-latency-ms", type=float,
-        help="maximum acceptable p95 end-to-end frame latency",
-    )
-    run_parser.add_argument(
-        "--max-memory-mb", type=float,
-        help="maximum acceptable benchmark process-tree peak RAM",
-    )
-    run_parser.add_argument(
-        "--max-gpu-memory-mb", type=float,
-        help="maximum acceptable GPU process allocation (or device memory) peak",
-    )
+
     subparsers.add_parser(
         "prepare-visdrone",
-        help="download and prepare the VisDrone validation split under datasets/",
+        help="download and prepare the VisDrone-DET validation split under datasets/",
     )
+
     prepare_mot_parser = subparsers.add_parser(
         "prepare-visdrone-mot",
-        help="download and prepare the VisDrone-MOT validation sequences and labels",
+        help="verify or extract a local VisDrone-MOT validation ZIP archive",
     )
     prepare_mot_parser.add_argument(
         "--archive",
         type=Path,
-        help="use a VisDrone2019-MOT-val.zip already downloaded in a browser",
+        help="path to a downloaded VisDrone2019-MOT-val.zip archive",
     )
     prepare_mot_parser.add_argument(
         "--dataset-root",
@@ -70,21 +63,20 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint returning process exit status (0 on success, non-zero on error)."""
     args = build_parser().parse_args(argv)
+
     if args.command == "prepare-visdrone":
         try:
             result = prepare_visdrone_val()
         except (OSError, ValueError, zipfile.BadZipFile) as exc:
-            print("Could not prepare VisDrone validation data: {}".format(exc), file=sys.stderr)
+            print(f"Could not prepare VisDrone validation data: {exc}", file=sys.stderr)
             return 1
         action = "Prepared" if result["downloaded"] else "Already prepared"
-        print(
-            "{} {} images and labels at {}".format(
-                action, result["images"], result["dataset_root"]
-            )
-        )
+        print(f"{action} {result['images']} images and labels at {result['dataset_root']}")
         return 0
+
     if args.command == "prepare-visdrone-mot":
         try:
             result = prepare_visdrone_mot(
@@ -92,90 +84,55 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 dataset_root=args.dataset_root,
             )
         except (OSError, RuntimeError, ValueError, zipfile.BadZipFile) as exc:
-            print("Could not prepare VisDrone-MOT data: {}".format(exc), file=sys.stderr)
+            print(f"Could not prepare VisDrone-MOT data: {exc}", file=sys.stderr)
             return 1
         action = "Prepared" if result["prepared"] else "Already prepared"
         print(
-            "{} {} sequences and {} frames at {}".format(
-                action,
-                result["sequences"],
-                result["frames"],
-                result["dataset_root"],
-            )
+            f"{action} {result['sequences']} sequences and {result['frames']} frames "
+            f"at {result['dataset_root']}"
         )
         return 0
 
     try:
-        configs: List[ModelRunConfig] = ModelRunConfig.many_from_json(args.config)
+        configs: list[ModelRunConfig] = ModelRunConfig.many_from_json(args.config)
     except (OSError, ValueError, TypeError, KeyError) as exc:
-        print("Invalid run configuration: {}".format(exc), file=sys.stderr)
+        print(f"Invalid run configuration: {exc}", file=sys.stderr)
         return 2
+
     overrides = {
-        "repeats": args.repeats,
-        "warmup_iterations": args.warmup_iterations,
-        "inference_iterations": args.inference_iterations,
-        "min_map50_95": args.min_map50_95,
-        "max_latency_ms": args.max_latency_ms,
-        "max_memory_mb": args.max_memory_mb,
-        "max_gpu_memory_mb": args.max_gpu_memory_mb,
+        key: value
+        for key, value in {
+            "repeats": args.repeats,
+            "warmup_iterations": args.warmup_iterations,
+            "inference_iterations": args.inference_iterations,
+            "tracking_conf": args.tracking_conf,
+        }.items()
+        if value is not None
     }
-    overrides = {key: value for key, value in overrides.items() if value is not None}
     try:
-        configs = [
-            replace(config, **overrides) if overrides else config for config in configs
-        ]
+        configs = [replace(cfg, **overrides) if overrides else cfg for cfg in configs]
     except ValueError as exc:
-        print("Invalid benchmark override: {}".format(exc), file=sys.stderr)
+        print(f"Invalid benchmark override: {exc}", file=sys.stderr)
         return 2
 
     args.output.mkdir(parents=True, exist_ok=True)
-    results = [
-        run_one(config, args.output, index)
-        for index, config in enumerate(configs, start=1)
-    ]
-    write_summary_report(args.output, results)
+    results = [run_one(cfg, args.output, index) for index, cfg in enumerate(configs, start=1)]
+    table = write_summary_report(args.output, results)
 
     for result in results:
         if result["status"] == "completed":
-            decision = result.get("decision", {}).get("meets_requirements")
-            suffix = (
-                " (acceptance limits met)"
-                if decision is True
-                else " (acceptance limits not met)"
-                if decision is False
-                else ""
-            )
-            print(
-                "Completed {}{}: {}".format(
-                    result["name"], suffix, result["report_html"]
-                )
-            )
+            print(f"Completed {result['name']}: {result['report_json']}")
         else:
-            error = result.get("error", {})
+            error = result.get("error")
+            error_info = error if isinstance(error, dict) else {}
             print(
-                "Failed {}: {}: {}".format(
-                    result["name"], error.get("type", "Error"), error.get("message", "")
-                ),
+                f"Failed {result['name']}: {error_info.get('type', 'Error')}: {error_info.get('message', '')}",
                 file=sys.stderr,
             )
-    print("Summary report: {}".format(args.output / "summary.html"))
-    has_acceptance_limits = any(
-        config.min_map50_95 is not None
-        or config.max_latency_ms is not None
-        or config.max_memory_mb is not None
-        or config.max_gpu_memory_mb is not None
-        for config in configs
-    )
-    any_acceptable_model = any(
-        result.get("decision", {}).get("meets_requirements") is True
-        for result in results
-        if result["status"] == "completed"
-    )
-    if has_acceptance_limits and not any_acceptable_model:
-        print("No completed model met all configured acceptance limits.", file=sys.stderr)
-    all_completed = all(result["status"] == "completed" for result in results)
-    acceptance_passed = not has_acceptance_limits or any_acceptable_model
-    return 0 if all_completed and acceptance_passed else 1
+
+    print("\n" + table, end="")
+    print(f"Summary report: {args.output / 'summary.md'}")
+    return 0 if all(result["status"] == "completed" for result in results) else 1
 
 
 if __name__ == "__main__":

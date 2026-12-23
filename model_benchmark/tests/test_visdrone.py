@@ -19,9 +19,7 @@ def make_archive(*, unsafe_member=False):
     Image.new("RGB", (100, 50)).save(image_buffer, format="JPEG")
 
     with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr(
-            "VisDrone2019-DET-val/images/000001.jpg", image_buffer.getvalue()
-        )
+        archive.writestr("VisDrone2019-DET-val/images/000001.jpg", image_buffer.getvalue())
         archive.writestr(
             "VisDrone2019-DET-val/annotations/000001.txt",
             "10,20,30,40,1,1,0,0\n0,0,10,10,0,2,0,0\n",
@@ -47,9 +45,7 @@ class PrepareVisDroneTests(unittest.TestCase):
         self.assertEqual(result["images"], 1)
         self.assertEqual(result["labels"], 1)
         self.assertTrue((self.dataset_root / "images/val/000001.jpg").is_file())
-        labels = (self.dataset_root / "labels/val/000001.txt").read_text(
-            encoding="utf-8"
-        )
+        labels = (self.dataset_root / "labels/val/000001.txt").read_text(encoding="utf-8")
         self.assertEqual(labels, "0 0.250000 0.800000 0.300000 0.800000\n")
 
         with patch("model_benchmark.visdrone.urllib.request.urlopen") as download:

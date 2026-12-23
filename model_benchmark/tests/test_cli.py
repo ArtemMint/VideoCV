@@ -43,10 +43,7 @@ class PrepareDatasetCliTests(unittest.TestCase):
         self.assertIn("Prepared 7 sequences and 2846 frames", output.getvalue())
 
     def test_mot_example_config_points_to_prepared_dataset(self):
-        config_path = (
-            Path(__file__).resolve().parents[1]
-            / "config.visdrone-mot.example.json"
-        )
+        config_path = Path(__file__).resolve().parents[1] / "config.visdrone-mot.example.json"
 
         import json
 
@@ -56,6 +53,7 @@ class PrepareDatasetCliTests(unittest.TestCase):
         self.assertEqual(config["tracking_dataset"], "datasets/VisDrone-MOT")
         self.assertEqual(config["dataset"], "datasets/visdrone-val.yaml")
         self.assertEqual(config["tracker"], "bytetrack.yaml")
+        self.assertEqual(config["tracking_conf"], 0.1)
 
 
 if __name__ == "__main__":

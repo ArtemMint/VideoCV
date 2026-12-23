@@ -5,24 +5,26 @@ import numpy as np
 def main():
     cap = cv.VideoCapture(0)
 
-    while (1):
+    while 1:
         # Take each frame
         _, frame = cap.read()
 
         gray = cv.cvtColor(frame, cv.COLOR_BGR2GRAY)
 
         blurred = cv.GaussianBlur(gray, (5, 5), 0)
-        thresh = cv.adaptiveThreshold(blurred, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, cv.THRESH_BINARY, 11, 2)
+        thresh = cv.adaptiveThreshold(
+            blurred, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, cv.THRESH_BINARY, 11, 2
+        )
 
         contours, hierarchy = cv.findContours(thresh, cv.RETR_TREE, cv.CHAIN_APPROX_SIMPLE)
         for cnt in contours:
             perimeter = cv.arcLength(cnt, True)
             epsilon = 0.1 * perimeter
             approx = cv.approxPolyDP(cnt, epsilon, True)
-            res = cv.drawContours(frame.copy(), [approx], -1 , (0, 255, 0), 3)
+            res = cv.drawContours(frame.copy(), [approx], -1, (0, 255, 0), 3)
 
-        cv.imshow('frame', frame)
-        cv.imshow('Draw Contours', res)
+        cv.imshow("frame", frame)
+        cv.imshow("Draw Contours", res)
 
         k = cv.waitKey(5) & 0xFF
         if k == 27:
@@ -32,7 +34,7 @@ def main():
 
 
 def procees_picture():
-    img = cv.imread('../result.png')
+    img = cv.imread("../result.png")
 
     # Use CLAHE for better contrast
     gray = cv.cvtColor(img, cv.COLOR_BGR2GRAY)
@@ -41,7 +43,9 @@ def procees_picture():
     gray = 255 - gray
 
     blurred = cv.GaussianBlur(gray, (5, 5), 0)
-    thresh = cv.adaptiveThreshold(blurred, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, cv.THRESH_BINARY, 11, 2)
+    thresh = cv.adaptiveThreshold(
+        blurred, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, cv.THRESH_BINARY, 11, 2
+    )
 
     contours, hierarchy = cv.findContours(thresh, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
     for cnt in contours:
@@ -62,16 +66,14 @@ def procees_picture():
             # aspect_ratio = w / h
             # cv.putText(img, f'AR: {aspect_ratio:.2f}', (x, y - 10), cv.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
 
-
-
-    cv.imshow('Draw Contours', img)
-    cv.imshow('Thresh', thresh)
+    cv.imshow("Draw Contours", img)
+    cv.imshow("Thresh", thresh)
 
     k = cv.waitKey(0) & 0xFF
     if k == 27:
         cv.destroyAllWindows()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     # procees_picture()
     main()

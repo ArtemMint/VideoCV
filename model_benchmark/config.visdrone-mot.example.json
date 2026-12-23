@@ -4,8 +4,9 @@
   "tracking_dataset": "datasets/VisDrone-MOT",
   "tracker": "bytetrack.yaml",
   "imgsz": 640,
-  "device": "auto",
+  "device": "cpu",
   "batch": 1,
   "conf": 0.001,
+  "tracking_conf": 0.1,
   "iou": 0.7
 }

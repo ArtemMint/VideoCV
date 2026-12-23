@@ -1,6 +1,5 @@
-import numpy as np
 import cv2 as cv
-import argparse
+import numpy as np
 
 # parser = argparse.ArgumentParser(description='This sample demonstrates Lucas-Kanade Optical Flow calculation. \
 #                                               The example file can be downloaded from: \
@@ -12,15 +11,12 @@ import argparse
 cap = cv.VideoCapture(0)
 
 # params for ShiTomasi corner detection
-feature_params = dict( maxCorners = 0,
-                       qualityLevel = 0.2,
-                       minDistance = 50,
-                       blockSize = 7 )
+feature_params = dict(maxCorners=0, qualityLevel=0.2, minDistance=50, blockSize=7)
 
 # Parameters for lucas kanade optical flow
-lk_params = dict( winSize  = (15, 15),
-                  maxLevel = 4,
-                  criteria = (cv.TERM_CRITERIA_EPS | cv.TERM_CRITERIA_COUNT, 10, 0.03))
+lk_params = dict(
+    winSize=(15, 15), maxLevel=4, criteria=(cv.TERM_CRITERIA_EPS | cv.TERM_CRITERIA_COUNT, 10, 0.03)
+)
 
 # Create some random colors
 color = np.random.randint(0, 255, (100, 3))
@@ -29,7 +25,7 @@ color = np.random.randint(0, 255, (100, 3))
 ret, old_frame = cap.read()
 old_gray = cv.cvtColor(old_frame, cv.COLOR_BGR2GRAY)
 old_gray = cv.GaussianBlur(old_gray, (11, 11), 0)
-p0 = cv.goodFeaturesToTrack(old_gray, mask = None, **feature_params)
+p0 = cv.goodFeaturesToTrack(old_gray, mask=None, **feature_params)
 
 # Create a mask image for drawing purposes
 mask = np.zeros_like(old_frame)
@@ -37,7 +33,7 @@ mask = np.zeros_like(old_frame)
 while True:
     ret, frame = cap.read()
     if not ret:
-        print('No frames grabbed!')
+        print("No frames grabbed!")
         break
 
     frame_gray = cv.cvtColor(frame, cv.COLOR_BGR2GRAY)
@@ -48,21 +44,21 @@ while True:
 
     # Select good points
     if p1 is not None:
-        good_new = p1[st==1]
-        good_old = p0[st==1]
+        good_new = p1[st == 1]
+        good_old = p0[st == 1]
 
         print(good_new)
 
     # draw the tracks
-    for i, (new, old) in enumerate(zip(good_new, good_old)):
+    for i, (new, old) in enumerate(zip(good_new, good_old, strict=False)):
         a, b = new.ravel()
         c, d = old.ravel()
         mask = cv.line(mask, (int(a), int(b)), (int(c), int(d)), color[i].tolist(), 2)
         frame = cv.circle(frame, (int(a), int(b)), 5, color[i].tolist(), -1)
     img = cv.add(frame, mask)
 
-    cv.imshow('frame', img)
-    k = cv.waitKey(30) & 0xff
+    cv.imshow("frame", img)
+    k = cv.waitKey(30) & 0xFF
     if k == 27:
         break
 

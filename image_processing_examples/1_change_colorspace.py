@@ -3,8 +3,7 @@ import numpy as np
 
 cap = cv.VideoCapture(0)
 
-while (1):
-
+while 1:
     # Take each frame
     _, frame = cap.read()
 
@@ -17,7 +16,6 @@ while (1):
     lower_green = np.array([50, 50, 50])
     upper_green = np.array([70, 255, 255])
 
-
     # Threshold the HSV image to get only blue colors
     mask_orange = cv.inRange(hsv, lower_orange, upper_orange)
     mask_green = cv.inRange(hsv, lower_green, upper_green)
@@ -27,9 +25,9 @@ while (1):
     # Bitwise-AND mask and original image
     res = cv.bitwise_and(frame, frame, mask=mask)
 
-    cv.imshow('frame', frame)
-    cv.imshow('mask', mask)
-    cv.imshow('res', res)
+    cv.imshow("frame", frame)
+    cv.imshow("mask", mask)
+    cv.imshow("res", res)
     k = cv.waitKey(5) & 0xFF
     if k == 27:
         break

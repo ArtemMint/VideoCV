@@ -1,5 +1,5 @@
-"""Configuration helpers for reproducible YOLO model evaluations."""
+"""CPU-focused YOLO detection and MOT evaluation benchmark package."""
 
-from .config import ModelRunConfig
+from .config import ModelRunConfig, detect_model_format
 
-__all__ = ["ModelRunConfig"]
+__all__ = ["ModelRunConfig", "detect_model_format"]

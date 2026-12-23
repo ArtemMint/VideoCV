@@ -9,7 +9,7 @@ while cap.isOpened():
         print("Video frame is empty or processing is complete.")
         break
 
-    if cv2.waitKey(30) & 0xFF == ord('s'):
+    if cv2.waitKey(30) & 0xFF == ord("s"):
         cv2.imwrite(path_to_save + str(i) + ".jpg", frame)
         i += 1
 

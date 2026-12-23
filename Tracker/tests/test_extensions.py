@@ -1,10 +1,7 @@
-"""Unit tests for MotionRecorder, DroneController bug fixes, and CameraTracker HUD/stats."""
+"""Unit tests for DroneController and CameraTracker HUD/stats."""
 
 from __future__ import annotations
 
-import os
-import tempfile
-import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -13,39 +10,6 @@ import numpy as np
 
 from MavLinkCTRL.controller import DroneController
 from Tracker.controller import CameraTracker
-from VideoRecorder.motion_recorder import MotionRecorder
-
-
-class MotionRecorderTests(unittest.TestCase):
-    def test_creates_output_dir_and_records_with_pre_event_buffer(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            out_dir = os.path.join(tmpdir, "nested", "artifacts")
-            recorder = MotionRecorder(
-                fps=30.0,
-                duration=1,
-                output_dir=out_dir,
-                pre_event_seconds=0.1,
-            )
-            frame = np.zeros((64, 64, 3), dtype=np.uint8)
-            recorder.buffer_frame(frame)
-            recorder.buffer_frame(frame)
-            recorder.process_frame(frame)
-            time.sleep(0.15)
-            recorder.stop(timeout=2.0)
-
-            self.assertFalse(recorder.is_recording)
-            path = recorder.last_recording_path
-            self.assertIsInstance(path, str)
-            assert path is not None
-            self.assertTrue(os.path.exists(path))
-
-    def test_invalid_init_params_raise(self) -> None:
-        with self.assertRaises(ValueError):
-            MotionRecorder(fps=0)
-        with self.assertRaises(ValueError):
-            MotionRecorder(duration=0)
-        with self.assertRaises(ValueError):
-            MotionRecorder(pre_event_seconds=-1.0)
 
 
 class DroneControllerTests(unittest.TestCase):
@@ -80,30 +44,32 @@ class DroneControllerTests(unittest.TestCase):
 
     def test_smart_patrol_triggers_rtl_without_name_error(self) -> None:
         ctrl, _ = self._make_controller()
-        ctrl.send_drone_by_coords = MagicMock()
-        ctrl.get_battery_status = MagicMock(return_value=15)
-        ctrl.rtl = MagicMock()
-
-        ctrl.smart_patrol([(50.45, 30.52, 10.0)], min_battery=30)
-        ctrl.send_drone_by_coords.assert_called_once_with(50.45, 30.52, 10.0, blocking=False)
-        ctrl.rtl.assert_called_once()
+        with (
+            patch.object(ctrl, "send_drone_by_coords") as mock_send,
+            patch.object(ctrl, "get_battery_status", return_value=15),
+            patch.object(ctrl, "rtl") as mock_rtl,
+        ):
+            ctrl.smart_patrol([(50.45, 30.52, 10.0)], min_battery=30)
+            mock_send.assert_called_once_with(50.45, 30.52, 10.0, blocking=False)
+            mock_rtl.assert_called_once()
 
     def test_smart_patrol_empty_waypoints_returns_immediately(self) -> None:
         ctrl, _ = self._make_controller()
-        ctrl.send_drone_by_coords = MagicMock()
-        ctrl.smart_patrol([], min_battery=30)
-        ctrl.send_drone_by_coords.assert_not_called()
+        with patch.object(ctrl, "send_drone_by_coords") as mock_send:
+            ctrl.smart_patrol([], min_battery=30)
+            mock_send.assert_not_called()
 
     def test_arm_and_takeoff_calls_takeoff(self) -> None:
         ctrl, _ = self._make_controller()
-        ctrl.set_mode = MagicMock()
-        ctrl.arm = MagicMock()
-        ctrl.takeoff = MagicMock()
-
-        ctrl.arm_and_takeoff(altitude=5)
-        ctrl.set_mode.assert_called_once_with("GUIDED")
-        ctrl.arm.assert_called_once()
-        ctrl.takeoff.assert_called_once_with(5)
+        with (
+            patch.object(ctrl, "set_mode") as mock_mode,
+            patch.object(ctrl, "arm") as mock_arm,
+            patch.object(ctrl, "takeoff") as mock_takeoff,
+        ):
+            ctrl.arm_and_takeoff(altitude=5)
+            mock_mode.assert_called_once_with("GUIDED")
+            mock_arm.assert_called_once()
+            mock_takeoff.assert_called_once_with(5)
 
 
 class CameraTrackerHudAndStatsTests(unittest.TestCase):

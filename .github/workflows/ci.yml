@@ -55,7 +55,8 @@ jobs:
             python3-gi \
             gir1.2-gstreamer-1.0 \
             gstreamer1.0-plugins-base \
-            gstreamer1.0-plugins-good
+            gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-ugly
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v5

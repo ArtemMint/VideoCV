@@ -23,6 +23,7 @@
 
 ## 2. Done / Changelog
 
+- **2026-12-24** — Refreshed documentation (`README.md`, `docs/QUICKSTART.md`, `docs/MODEL_BENCHMARK.md`) for readability and accurate per-component run instructions (removed stale `VideoRecorder/`, HTML/GPU/Pareto benchmark references, and synced with current 76-test suite, CI, and CPU-focused `model_benchmark`).
 - **2026-12-23** — Added automated code verification & GitHub Actions CI:
   - Configured Ruff (`E`, `F`, `W`, `I`, `B`, `UP` + formatter) and Mypy (`Tracker`, `model_benchmark`, `MavLinkCTRL`, `tracker_ops.pyi`) in `pyproject.toml`; added `pymavlink`, `ruff`, and `mypy` to the `ci` dependency group.
   - Resolved all baseline lint, formatting, and static typing issues (including `frame_processor` returning `np.ndarray | None` and `telemetry` accepting `None` values).

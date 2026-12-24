@@ -1,60 +1,43 @@
-# VideoCV — Pair-Programming & Learning Rules
+# VideoCV — Agent Engineering Rules
 
-## 1. Verified Snapshot
-- **What exists today:** Real-time UAV/camera capture & UDP H.264 streaming with YOLO + ByteTrack tracking (`Tracker/`), C++23 `pybind11` zero-copy frame ops (`cpp/` → `tracker_ops`), ArduPilot MAVLink controller (`MavLinkCTRL/`), and a CPU-focused VisDrone-DET / VisDrone-MOT benchmark CLI (`model_benchmark/`).
-- **Target profile:** Intel CPU (`i7-1165G7`, OpenVINO CPU), HD (1280×720) detection + tracking at 30/60 FPS with low CPU load (edge simulation). Segmentation is skipped for now.
-- **Verified stack:** Python 3.12 (`uv`, `--system-site-packages` for `gi`/GStreamer), C++23 (`CMAKE_CXX_STANDARD 23`, GCC 13, CMake >= 3.18, `pybind11`, `scikit-build-core`), OpenCV (`libopencv-dev` in C++, `opencv-python` in Python), Ultralytics YOLO, PyTorch, OpenVINO, ONNX Runtime (`backends` extra), `pymavlink`, `psutil`.
-- **Models & datasets on disk:** `models/yolo26n_visdrone.pt`, `models/yolo26n_visdrone_openvino_model/` (FP16, static 640×640, `end2end: true`), `datasets/VisDrone/`, `datasets/VisDrone-MOT/`, `datasets/coco8/`, `media/drone.mp4`.
-- **Quality gates & CI:** Ruff linter/formatter (`pyproject.toml`), Mypy static type checking (`Tracker`, `model_benchmark`, `MavLinkCTRL`, `tracker_ops.pyi`), and GitHub Actions CI (`.github/workflows/ci.yml`: lint/typecheck, Release `-Werror` build + 76 unit tests, Debug+ASan/UBSan C++ tests).
+## 1. Context & Target
+- **Stack:** Python 3.12 (`uv`, `--system-site-packages` for `gi`/GStreamer), C++23 (`pybind11`, OpenCV, CMake), Ultralytics YOLO + OpenVINO CPU, `pymavlink`.
+- **Target:** Intel CPU (`i7-1165G7`, OpenVINO CPU), 1280×720 HD detection + tracking at 30/60 FPS with low CPU load.
+- **Modules:** `cpp/` + `tracker_ops.pyi` (C++23 `tracker_ops`), `Tracker/` (`runtime.py`, `pid.py`, `overlay.py`, `controller.py`), `MavLinkCTRL/`, `model_benchmark/`, root entrypoints (`main.py`, `run_video_processing.py`, `frame_ring_buffer.py`, `bench_tracker_ops.py`). See `STATUS.md` for current state and `docs/QUICKSTART.md` for architecture details.
+
+## 2. Autonomous Workflow (Develop → Test → Verify)
+1. **Inspect first:** Read `STATUS.md` and target files before editing. Keep changes minimal and avoid breaking public APIs (`tracker_ops`, `Tracker`, `MavLinkCTRL`, `model_benchmark`) unless requested.
+2. **Implement completely:** Write clean, typed, well-tested code end-to-end (implementation + unit/regression tests + doc updates when behavior/CLI changes). Don't leave half-finished stubs or unverified edits.
+3. **Verify every change before finishing:** Never assume code works—run the relevant gates below and fix all failures.
+4. **Update `STATUS.md`:** Record significant changes, test counts, or newly discovered bugs in English.
+
+## 3. Verification Commands
+Always use `uv run --no-sync python ...` so `uv` keeps optional `backends` (`openvino`, `onnxruntime`).
 
 ```bash
-# Build & install C++23 tracker_ops (Release)
+# C++23 Release build + install into .venv (required after any cpp/ edit)
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
 cmake --install build --prefix .venv/lib/python3.12/site-packages
 
-# Debug + ASan/UBSan build (run test_tracker_ops.py with LD_PRELOAD libasan + libstdc++, ASAN_OPTIONS=detect_leaks=0)
+# C++23 Debug + ASan/UBSan check (after memory/ownership/threading edits in cpp/)
 cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DENABLE_ASAN=ON && cmake --build build-asan -j
+cmake --install build-asan --prefix .venv/lib/python3.12/site-packages
+LD_PRELOAD="$(gcc -print-file-name=libasan.so):/usr/lib/x86_64-linux-gnu/libstdc++.so.6" \
+  ASAN_OPTIONS=detect_leaks=0 .venv/bin/python Tracker/tests/test_tracker_ops.py -v
+cmake --install build --prefix .venv/lib/python3.12/site-packages  # restore Release
 
-# Lint, format check & static type check
+# Lint, format & static types (must pass with 0 errors)
 .venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy
 
-# Unit tests (44 + 32 = 76 tests)
+# Unit tests (must all pass)
 uv run --no-sync python -m unittest discover -s Tracker/tests -v
 uv run --no-sync python -m unittest discover -s model_benchmark/tests -v
-
-# Benchmarks & stream demo
-uv run --no-sync python bench_tracker_ops.py
-uv run --no-sync python -m model_benchmark.cli run model_benchmark/config.visdrone-mot.example.json --output model_benchmark_results
-uv run --no-sync python run_video_processing.py   # viewer: ./video_monitor.sh
 ```
 
-## 2. Repo Map
-- `cpp/include/`, `cpp/src/` — `NumpyMat.hpp` (zero-copy `py::array_t` ↔ `cv::Mat`) and `FrameRingBuffer` (thread-safe ring + 2-slot pool).
-- `cpp/bindings/`, `tracker_ops.pyi` — `pybind11` module `tracker_ops` (`FrameRingBuffer`, `FramePipeline`, `render_roi_zoom`, `combine_and_annotate`) + stubs.
-- `Tracker/` — `runtime.py` (OpenVINO-before-GStreamer bootstrap), `pid.py` (`PID`), `overlay.py` (`Track`, `render_roi_zoom`, `annotate_tracks`, `render_hud`, `InteractiveTracker`), `controller.py` (`CameraTracker`).
-- `MavLinkCTRL/controller.py` — `DroneController` (`pymavlink` arm/takeoff, NED velocity, waypoint patrol, RTL, telemetry).
-- `model_benchmark/` — `config.py` (`ModelRunConfig` w/ `tracking_conf` & rectangular `imgsz`), `metrics.py` (mAP + p50/p95/p99), `profiler.py` (`CpuResourceSampler`), `runner.py`, `mot.py` (MOTA/IDF1), `mot_dataset.py`, `visdrone.py`, `report.py` (JSON + Markdown table), `cli.py`.
-- `main.py`, `run_video_processing.py`, `frame_ring_buffer.py`, `bench_tracker_ops.py` — Working entrypoints & micro-benchmark.
-- `image_processing_examples/` — Standalone OpenCV demos (colorspaces, Canny, homography, optical flow, background subtraction).
-- `Tracker/tests/`, `model_benchmark/tests/` — `unittest` suites.
-- `STATUS.md`, `ROADMAP.md`, `docs/` — Living status tracker, CV/ML practice roadmap, quickstart & benchmark docs.
+For performance or CV/ML changes, also verify with `bench_tracker_ops.py` or `model_benchmark.cli` and report the measured delta.
 
-## 3. Pair-Programming / Mentor Mode (Highest Priority)
-1. **Guide first, do not take over:** Explain the *why*, surface trade-offs and edge cases, and ask for confirmation before writing non-trivial code.
-2. **Code only on request:** Do not dump full solutions unless explicitly asked — prefer small hints, interface sketches, invariants to verify, or concise reviews of my diffs.
-3. **Flag hidden CV/ML bugs early:** Proactively check for:
-   - Color space & normalization mismatches (`NV12`/`BGR`/`RGB`/`LAB`/`YCrCb`, `uint8` vs `float32 [0, 1]`).
-   - Layout & stride bugs (`HWC` ↔ `CHW`, row-major strides, non-contiguous views, `.noconvert()` violations).
-   - Geometry traps (stretching vs. letterboxing, aspect-ratio distortion, missing inverse mapping for boxes).
-   - Silent threshold / eval bugs (evaluating trackers at DET `conf=0.001`, passing `iou` to NMS-free `end2end` heads, stale async boxes, 1-frame flicker resetting PID).
-   - Accidental copies & thread hazards (`.copy()`/`.tobytes()` in hot loops, mutating frames shared with `yolo_worker`, holding GIL during OpenCV/mutex calls).
-4. **No black-box edits:** For non-trivial C++ (ownership, GIL, atomics/locks) or CV/ML logic, summarize in 3–4 bullets the invariant, failure mode prevented, and simpler alternatives considered.
-
-## 4. Working Constraints
-- **Minimal, focused edits:** Change only what the current task requires; do not refactor unrelated code or break public APIs (`tracker_ops`, `Tracker`, `MavLinkCTRL`, `model_benchmark`) without confirmation.
-- **Preserve critical invariants:**
-  - Keep `.noconvert()` on `pybind11` inputs, validate buffers with GIL held, release GIL (`py::gil_scoped_release`) before OpenCV/mutex work, and verify `slot.u` refcount before recycling pool buffers.
-  - Preserve `Tracker/runtime.py` init order (`libgcc_s.so.1` preload + OpenVINO probe **before** importing `gi`/GStreamer) to avoid `libunwind` aborts.
-  - Rebuild **and** install `tracker_ops` `.so` into `.venv` after C++ edits, and sync `tracker_ops.pyi` when exports change.
-- **Verify before moving on:** Back every change with a concrete check — unit tests, golden-frame/visual verification, `model_benchmark` metric delta, or `bench_tracker_ops.py` latency readout.
-- **Keep docs current:** Update `STATUS.md` (in English) after significant changes or discovered bugs, and note when `docs/QUICKSTART.md` or `ROADMAP.md` should be updated.
+## 4. Critical Invariants & Mistake Prevention
+- **OpenVINO-before-GStreamer init order:** Always import `Tracker` (which runs `Tracker/runtime.py`: `libgcc_s.so.1` preload + OpenVINO probe) **before** `gi` / `GLib` / `Gst` to avoid `libunwind` aborts. Guard late `gi` imports from Ruff import-sorting (`# noqa: E402` / `# isort: skip`).
+- **C++ / `pybind11` safety:** Keep `.noconvert()` on array inputs; validate buffers under GIL; release GIL (`py::gil_scoped_release`) before OpenCV/mutex work; check `slot.u` refcount before recycling pool slots; keep `tracker_ops.pyi` synced with `cpp/bindings/*.cpp`; always rebuild **and** install `.so` into `.venv`.
+- **CV / ML correctness traps:** Double-check color space & normalization (`BGR`/`RGB`/`LAB`, `uint8` vs `float32 [0,1]`), contiguous `HWC`/`CHW` strides, letterbox vs. stretch & inverse box mapping, DET (`conf=0.001`) vs. MOT (`tracking_conf=0.1`), NMS-free `end2end` YOLO26 heads (`iou` no-op), and stale async boxes / 1-frame PID resets.
+- **Hot-loop performance & thread safety:** Avoid unnecessary `.copy()` / `.tobytes()` in frame callbacks, and never mutate a frame shared with `yolo_worker` in-place.

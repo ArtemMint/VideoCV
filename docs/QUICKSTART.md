@@ -1,134 +1,146 @@
 # VideoCV Quickstart & Architecture Notes
 
-Технічна шпаргалка для швидкого повернення в контекст `VideoCV`: архітектура, володіння пам'яттю, білд/ASan-команди та відомі підводні камені.
+Technical reference for `VideoCV`: module layout, C++23/Python zero-copy ownership, build & ASan/UBSan commands, and environment gotchas.
 
-> - Короткий вхід і список модулів: [README.md](../README.md)
-> - Живий статус і задачі: [STATUS.md](../STATUS.md)
-> - Документація бенчмарку YOLO (`model_benchmark`): [docs/MODEL_BENCHMARK.md](MODEL_BENCHMARK.md)
+> - Runnable entrypoints & quick setup: [README.md](../README.md)
+> - YOLO CPU benchmark guide: [docs/MODEL_BENCHMARK.md](MODEL_BENCHMARK.md)
+> - Live status & known issues: [STATUS.md](../STATUS.md)
 
 ---
 
-## 1. Архітектура та ключові модулі
+## 1. Architecture & Key Modules
 
 ```text
 [V4L2 / MP4 / GStreamer appsink]
-        │  uint8 BGR frame (NumPy)
+        │  uint8 BGR np.ndarray (copied out of Gst.Buffer before unmap)
         ▼
-┌─────────────────────────────────────────────────────────────┐
-│ Python: Tracker/controller.py (CameraTracker / Interactive) │
-│   ├─ GStreamer capture / UDP H.264 send pipelines           │
-│   ├─ YOLO + ByteTrack worker thread (OpenVINO / PyTorch)    │
-│   ├─ HUD overlay & runtime FPS/track stats                  │
-│   └─ PID + MavLinkCTRL/controller.py (main.py)              │
-└───────────────┬─────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────┐
+│ Python: Tracker/ (CameraTracker, InteractiveTracker, PID)    │
+│   ├─ runtime.py    : libgcc_s + OpenVINO init before gi/Gst  │
+│   ├─ controller.py : GStreamer capture -> UDP H.264 + YOLO   │
+│   ├─ overlay.py    : Track annotations, HUD, PiP ROI zoom    │
+│   └─ pid.py        : Anti-windup PID -> MavLinkCTRL (main.py)│
+└───────────────┬──────────────────────────────────────────────┘
                 │  pybind11 (.noconvert(), zero-copy view)
                 ▼
-┌─────────────────────────────────────────────────────────────┐
-│ C++23 extension: tracker_ops (cpp/)                         │
-│   ├─ NumpyMat.hpp         : zero-copy NumPy ↔ cv::Mat       │
-│   ├─ FrameRingBuffer      : thread-safe кільце + 2-slot pool│
-│   ├─ FramePipeline        : in-place Canny + контури        │
-│   └─ render_roi_zoom / combine_and_annotate                 │
-└─────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────┐
+│ C++23: tracker_ops (cpp/)  [py::gil_scoped_release in hot op]│
+│   ├─ NumpyMat.hpp         : zero-copy NumPy <-> cv::Mat      │
+│   ├─ FrameRingBuffer      : thread-safe ring + 2-slot pool   │
+│   ├─ FramePipeline        : in-place Canny + contours        │
+│   └─ render_roi_zoom / combine_and_annotate                  │
+└───────────────┬──────────────────────────────────────────────┘
+                │  Zero-copy return (py::array_t + py::capsule)
+                ▼
+         Python np.ndarray / list[np.ndarray]
 ```
 
-### Файли проєкту
+### Project Files
 
-- **`cpp/include/NumpyMat.hpp`** — zero-copy конвертація `py::array_t<std::uint8_t>` ↔ `cv::Mat` із валідацією `ndim` (2/3), каналів (1/3/4), row-major strides та `PyBUF_WRITABLE`.
-- **`cpp/include/FrameRingBuffer.hpp`, `cpp/src/FrameRingBuffer.cpp`** — потокобезпечний кільцевий буфер кадрів (`alignas(64) std::mutex`, `std::atomic<std::size_t> m_size`) із 2-слотовим пулом перевикористання (`m_pool`).
-- **`cpp/bindings/bind_frame_ring_buffer.cpp`** — `pybind11`-біндинг `FrameRingBuffer` (`push` із `.noconvert()`, `get_as_batch`, `clear`, `get_size`, `get_capacity`).
-- **`cpp/bindings/bind_frame_pipeline.cpp`** — клас `FramePipeline` (не потокобезпечний для спільного екземпляра) і його біндинг (`process(frame)` із `.noconvert()`): перевикористовує `m_gray`, `m_blurred`, `m_edges`, `m_contours`, `m_hierarchy` і малює bounding boxes контурів in-place.
-- **`cpp/bindings/main_bindings.cpp`** — `PYBIND11_MODULE(tracker_ops, m)`. Експортує `FrameRingBuffer`, `FramePipeline`, `combine_and_annotate` та `render_roi_zoom`.
-- **`tracker_ops.pyi`** — type stubs для IDE та статичної перевірки типів (синхронізовані з `main_bindings.cpp`).
-- **`Tracker/controller.py`** — `CameraTracker` (GStreamer capture → UDP H.264 stream, `yolo_worker` із ByteTrack, HUD та `get_stats()`), `InteractiveTracker` (вибір цілі мишею + PiP ROI zoom), `PID` (anti-windup), `render_roi_zoom` (викликає `tracker_ops.render_roi_zoom`, із Python/OpenCV fallback).
-- **`MavLinkCTRL/controller.py`** — `DroneController` поверх `pymavlink` (arm/takeoff, NED velocity, waypoint patrol, RTL, телеметрія).
-- **`VideoRecorder/motion_recorder.py`** — `MotionRecorder` (асинхронний запис MP4 із опційним pre-event кільцевим буфером на базі `tracker_ops.FrameRingBuffer` або `collections.deque` fallback).
-- **`model_benchmark/`** — CLI-бенчмарк YOLO-моделей (`.pt`, `.onnx`, OpenVINO), детекція VisDrone/COCO8, MOT-метрики (MOTA/IDF1), телеметрія CPU/RAM/GPU та HTML/JSON звіти.
-- **Робочі root-скрипти:**
-  - `bench_tracker_ops.py` — мікробенчмарк p50/p95/p99 latency jitter для `tracker_ops`.
-  - `frame_ring_buffer.py` — демо `FrameRingBuffer` + `FramePipeline` на веб-камері (`cv2.VideoCapture(0)`).
-  - `main.py` — повний цикл: `DroneController` + `CameraTracker` + PID-наведення по треках + телеметрія.
-  - `run_video_processing.py` / `video_stream.py` — запуск `CameraTracker` на UDP портах `5000` / `5600`.
-  - `video_monitor.sh` — GStreamer-приймач для перегляду UDP H.264 потоку на порту `5000`.
-
----
-
-## 2. Data Flow & Ownership
-
-1. **Вхід у C++ (Zero-Copy View):** Python передає `np.ndarray` (`uint8`, row-major) у `tracker_ops` із `.noconvert()`, щоб заборонити приховані копії `pybind11`. `NumpyMat::numpyToMat()` під утриманим GIL створює non-owning `cv::Mat` поверх `buffer.ptr` (`mat.u == nullptr`).
-2. **Звільнення GIL:** Одразу після валідації буфера C++-методи викликають `py::gil_scoped_release`, виконуючи OpenCV-обробку, копіювання або захоплення `std::mutex` без блокування інших Python-потоків.
-3. **In-Place Pipeline (`FramePipeline::process`):** Вимагає `require_writeable=true` (`PyBUF_WRITABLE`), обробляє кадр через перевикористовувані внутрішні буфери і малює прямокутники **in-place** прямо у пам'ять переданого NumPy-масиву (0 копій вхідного/вихідного кадру).
-4. **Кільцевий буфер (`FrameRingBuffer::push` → `get_as_batch`):**
-   - `push()` бере буфер із `m_pool` під коротким локом, поза м'ютексом перевіряє `refcount > 1` (щоб не перезаписати дані, на які ще посилається Python) і робить одну явну копію `input_frame.copyTo(slot)`, після чого під коротким локом підміняє слот у кільці.
-   - `get_as_batch()` під м'ютексом робить лише shallow copy (інкремент OpenCV `UMatData` refcount), а потім під GIL повертає `list[np.ndarray]` через `NumpyMat::matToNumpy()` — **zero-copy** із `py::capsule`, що володіє `cv::Mat` до GC у Python.
-5. **GStreamer-потік (`CameraTracker`):** У `on_new_sample()` буфер GStreamer мапиться через `buf.map(READ)` і копіюється в `np.ndarray` (`copy()`), щоб безпечно відмапити `Gst.Buffer`; перед відправкою в `appsrc` створюється `Gst.Buffer.new_wrapped(stream_frame.tobytes())`.
+- **`cpp/include/NumpyMat.hpp`** — zero-copy `py::array_t<std::uint8_t>` ↔ `cv::Mat` conversion validating `ndim` (2/3), channels (1/3/4), row-major strides, and `PyBUF_WRITABLE`.
+- **`cpp/include/FrameRingBuffer.hpp`, `cpp/src/FrameRingBuffer.cpp`** — thread-safe frame ring buffer (`alignas(64) std::mutex`, `std::atomic<std::size_t> m_size`) with a 2-slot reuse pool (`m_pool`).
+- **`cpp/bindings/bind_frame_ring_buffer.cpp`** — `pybind11` bindings for `FrameRingBuffer` (`push` with `.noconvert()`, `get_as_batch`, `clear`, `get_size`, `get_capacity`).
+- **`cpp/bindings/bind_frame_pipeline.cpp`** — `FramePipeline` (single-threaded per instance) reusing scratch mats (`m_gray`, `m_blurred`, `m_edges`, `m_contours`, `m_hierarchy`) and drawing contour bounding boxes in-place.
+- **`cpp/bindings/main_bindings.cpp`** — `PYBIND11_MODULE(tracker_ops, m)` exporting `FrameRingBuffer`, `FramePipeline`, `combine_and_annotate`, and `render_roi_zoom`.
+- **`tracker_ops.pyi`** — PEP 484 type stubs kept in sync with `main_bindings.cpp`.
+- **`Tracker/`** — split into:
+  - `runtime.py`: preloads `libgcc_s.so.1` and probes OpenVINO before importing `gi`/GStreamer.
+  - `pid.py`: anti-windup `PID` controller.
+  - `overlay.py`: `Track` type, `render_roi_zoom` (uses `tracker_ops.render_roi_zoom` with `INTER_LINEAR` Python fallback), `annotate_tracks`, `render_hud`, and `InteractiveTracker`.
+  - `controller.py`: `CameraTracker` (GStreamer capture → UDP H.264, `yolo_worker` with ByteTrack, telemetry HUD, `get_stats()`).
+- **`MavLinkCTRL/controller.py`** — `DroneController` over `pymavlink` (arm/takeoff, NED velocity, waypoint patrol, RTL, telemetry).
+- **`model_benchmark/`** — CPU-focused YOLO benchmark CLI (`config.py`, `metrics.py`, `profiler.py`, `runner.py`, `mot.py`, `mot_dataset.py`, `visdrone.py`, `report.py`, `cli.py`).
+- **Root entrypoints:**
+  - `run_video_processing.py` — live `CameraTracker` streaming annotated video over UDP port `5000`.
+  - `video_monitor.sh` — GStreamer UDP H.264 receiver for port `5000`.
+  - `main.py` — full loop: `DroneController` + `CameraTracker` + 3-axis `PID` tracking + telemetry HUD.
+  - `frame_ring_buffer.py` — webcam demo exercising `FrameRingBuffer` + `FramePipeline`.
+  - `bench_tracker_ops.py` — `p50/p95/p99` latency jitter micro-benchmark for `tracker_ops`.
 
 ---
 
-## 3. Команди білду, ASan і тестів
+## 2. Data Flow & Memory Ownership
 
-### Білд C++-розширення (`tracker_ops`)
+1. **Python → C++ (Zero-Copy View):** Inputs are bound with `.noconvert()` to forbid hidden `pybind11` copies. With the GIL held, `NumpyMat::numpyToMat()` wraps `buffer.ptr` in a non-owning `cv::Mat` (`mat.u == nullptr`).
+2. **GIL Release:** Immediately after buffer validation, C++ methods release the GIL (`py::gil_scoped_release`) before OpenCV operations, buffer copies, or `std::mutex` locking.
+3. **In-Place Processing (`FramePipeline::process`):** Requires `require_writeable=true` (`PyBUF_WRITABLE`), reuses internal scratch buffers, and draws contour boxes directly into the caller's NumPy memory (0 input/output frame copies).
+4. **Ring Buffer (`FrameRingBuffer::push` → `get_as_batch`):**
+   - `push()` pops a pool slot under a short lock, checks `slot.u` refcount outside the lock (allocating fresh storage if Python still holds a view), copies `input_frame.copyTo(slot)`, and swaps the slot into the ring under a short lock.
+   - `get_as_batch()` takes shallow refcounted `cv::Mat` copies under the lock and returns `list[np.ndarray]` via `NumpyMat::matToNumpy()` — **zero-copy** with a `py::capsule` keeping `cv::Mat` alive until Python GC.
+5. **GStreamer Callback (`CameraTracker`):** `on_new_sample()` maps `Gst.Buffer` (`READ`), copies out a contiguous BGR `np.ndarray` before unmapping, hands a copy to `yolo_worker` when an in-place `frame_processor` is active, and wraps `stream_frame.tobytes()` for `appsrc`.
+
+---
+
+## 3. Build, ASan/UBSan & Verification Commands
+
+### Build C++ Extension (`tracker_ops`)
 
 ```bash
-# Release (за замовчуванням у CMakeLists.txt: -O3 -Wall -Wextra)
+# Release (-O3 -Wall -Wextra) — default
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 cmake --install build --prefix .venv/lib/python3.12/site-packages
 
-# RelWithDebInfo (-O2 -g) — для профілювання
+# RelWithDebInfo (-O2 -g) — for profiling
 cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build -j
 cmake --install build --prefix .venv/lib/python3.12/site-packages
 
-# Альтернатива: повна editable-збірка через scikit-build-core
+# Alternative: editable build via scikit-build-core
 uv pip install --no-build-isolation --no-deps -e .
 ```
 
 ### Debug + AddressSanitizer / UBSan
 
-`CMakeLists.txt` підтримує опцію `-DENABLE_ASAN=ON` (`-fsanitize=address,undefined -fno-omit-frame-pointer`):
+`CMakeLists.txt` provides `-DENABLE_ASAN=ON` (`-fsanitize=address,undefined -fno-omit-frame-pointer`):
 
 ```bash
 cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DENABLE_ASAN=ON
 cmake --build build-asan -j
 ```
 
-> **Нюанси запуску під ASan:**
-> 1. Якщо `tracker_ops` встановлено у `.venv` через `scikit-build-core` editable install (`_editable_skbc_tracker_ops.pth`), `PYTHONPATH=build-asan` не перекриє `.venv/.../tracker_ops.so` — для реального прогону ASan-бінарника встановіть його у `.venv` (`cmake --install build-asan --prefix .venv/lib/python3.12/site-packages`) і поверніть Release після перевірки.
-> 2. Під `LD_PRELOAD` разом із `libasan.so` потрібно підвантажувати `libstdc++.so.6` та вимикати LSAN для CPython (`ASAN_OPTIONS=detect_leaks=0`), а тести `tracker_ops` запускати напряму (без імпорту `Tracker` / OpenVINO):
+> **Running under ASan:**
+> 1. If `tracker_ops` is installed into `.venv`, `PYTHONPATH=build-asan` will not override `.venv/.../tracker_ops*.so` — install `build-asan` into `.venv` for the ASan run, then reinstall Release afterwards.
+> 2. Preload both `libasan.so` and `libstdc++.so.6`, disable LeakSanitizer for CPython (`ASAN_OPTIONS=detect_leaks=0`), and run `test_tracker_ops.py` directly (without importing `Tracker`/OpenVINO):
+>
 > ```bash
+> cmake --install build-asan --prefix .venv/lib/python3.12/site-packages
 > LD_PRELOAD="$(gcc -print-file-name=libasan.so):/usr/lib/x86_64-linux-gnu/libstdc++.so.6" \
 >   ASAN_OPTIONS=detect_leaks=0 \
 >   .venv/bin/python Tracker/tests/test_tracker_ops.py -v
+> # Restore Release build when done
+> cmake --install build --prefix .venv/lib/python3.12/site-packages
 > ```
 
-### Тести та мікробенчмарк
+### Lint, Typecheck, Tests & Micro-Benchmark
 
 ```bash
-# 45 тестів: CameraTracker, InteractiveTracker, PID, render_roi_zoom,
-#            MotionRecorder, DroneController (mocks), tracker_ops
+# Ruff lint & format check + Mypy static typecheck
+.venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy
+
+# 44 tests: CameraTracker, InteractiveTracker, PID, overlay, MavLinkCTRL (mocks), tracker_ops
 uv run --no-sync python -m unittest discover -s Tracker/tests -v
 
-# 33 тести: model_benchmark (CLI, config, runner, VisDrone-DET, VisDrone-MOT)
+# 32 tests: model_benchmark (CLI, config, runner, profiler, VisDrone-DET, VisDrone-MOT)
 uv run --no-sync python -m unittest discover -s model_benchmark/tests -v
 
-# Мікробенчмарк p50/p95/p99 latency jitter для C++ tracker_ops
+# p50/p95/p99 latency jitter micro-benchmark for C++ tracker_ops
 uv run --no-sync python bench_tracker_ops.py --width 640 --height 480 --warmup 50 --iterations 500
 ```
 
 ---
 
-## 4. Відомі нюанси / Gotchas
+## 4. Environment Gotchas
 
-1. **Віртуальне середовище обов'язково з `--system-site-packages` та системним Python (`uv`):**
-   GStreamer-біндинги (`gi.repository.Gst`) ставляться через `apt` (`python3-gi`). У `pyproject.toml` зафіксовано `python-preference = "only-system"`. Для запуску команд використовуйте `uv run --no-sync python ...`, щоб `uv` не прибирав встановлені extras (`backends`, `gpu`).
-2. **Версії стеку (перевірене середовище):**
-   - C++23 (`CMAKE_CXX_STANDARD 23`), GCC 13.3.0, CMake `>= 3.18` (локально `3.28.3`), `scikit-build-core >= 0.8.0`.
-   - Python `3.12.3`, `pybind11 3.1.0`, `numpy 2.5.x`.
-   - System OpenCV (`libopencv-dev` `4.6.0`) лінкується у `tracker_ops.so`, тоді як у `.venv` стоїть `opencv-python 5.x`. На межі C++/Python це безпечно, бо передаються raw `uint8` NumPy-масиви, а не `cv::Mat` ABI.
-3. **Критичний конфлікт `libunwind` між GStreamer та OpenVINO:**
-   У `Tracker/controller.py` на початку файлу виконується preload `libgcc_s.so.1` (`RTLD_GLOBAL`), вимикається `openvino_telemetry` і викликається `ov.Core().available_devices` **до** імпорту `gi`/GStreamer. У скриптах на кшталт `main.py` імпортуйте `Tracker` **до** `from gi.repository import GLib`.
-4. **3D 1-канальні масиви у `NumpyMat`:**
-   Масив форми `(H, W, 1)` приймається `numpyToMat()` як `CV_8UC1`, а `matToNumpy()` повертає його як 2D `(H, W)`.
-5. **Синхронізація `tracker_ops.pyi`:**
-   Після змін сигнатур у `cpp/bindings/*.cpp` оновлюйте `tracker_ops.pyi` і перевстановлюйте `.so` у `.venv`.
+1. **`--system-site-packages` + system Python (`uv`):**
+   GStreamer Python bindings (`gi.repository.Gst`) come from `apt` (`python3-gi`). `pyproject.toml` sets `python-preference = "only-system"`. Use `uv run --no-sync python ...` so `uv` does not strip optional `backends` packages.
+2. **Verified toolchain:**
+   - C++23 (`CMAKE_CXX_STANDARD 23`), GCC 13, CMake `>= 3.18`, `scikit-build-core >= 0.8.0`.
+   - Python `3.12`, `pybind11`, `numpy >= 2.5`.
+   - System OpenCV (`libopencv-dev`) links into `tracker_ops.so`, while `.venv` uses `opencv-python`. This is ABI-safe because only raw `uint8` NumPy buffers cross the C++/Python boundary.
+3. **`libunwind` conflict between GStreamer and OpenVINO:**
+   `Tracker/runtime.py` preloads `libgcc_s.so.1` (`RTLD_GLOBAL`), disables `openvino_telemetry`, and probes `ov.Core().available_devices` **before** importing `gi`/GStreamer. Always import `Tracker` before `gi.repository` in new scripts.
+4. **3D single-channel arrays in `NumpyMat`:**
+   `(H, W, 1)` is accepted by `numpyToMat()` as `CV_8UC1`, and `matToNumpy()` returns it as 2D `(H, W)`.
+5. **Keep `tracker_ops.pyi` in sync:**
+   Whenever `cpp/bindings/*.cpp` exports or signatures change, update `tracker_ops.pyi`, rebuild/install `.so` into `.venv`, and re-run `.venv/bin/mypy`.

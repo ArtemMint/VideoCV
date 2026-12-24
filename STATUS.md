@@ -13,16 +13,21 @@
 | Root Entrypoints | `main.py`, `run_video_processing.py`, `frame_ring_buffer.py`, `bench_tracker_ops.py` | `Stable` | Broken/duplicate root scripts and `VideoRecorder/` removed |
 | Quality Gates & CI | `.github/workflows/ci.yml`, `pyproject.toml` | `Stable` | Ruff lint/format, Mypy typecheck, Release `-Werror` + unit tests, Debug+ASan/UBSan C++ tests |
 
-**Latest Verified Run (2026-12-23):**
+**Latest Verified Run (2026-12-24):**
 - **Lint & Typecheck:** `ruff check .` (0 issues), `ruff format --check .` (56 files formatted), `mypy` (0 issues across 28 files).
-- **Tests:** `Tracker/tests` — **44/44 OK** (0.34s); `model_benchmark/tests` — **32/32 OK** (0.23s); total **76/76 OK**; `tracker_ops` Release & Debug+ASan/UBSan (`-Werror`) green.
-- **Entrypoints:** `py_compile` clean across `main.py`, `run_video_processing.py`, `frame_ring_buffer.py`, `bench_tracker_ops.py`.
-- **Previous Micro-benchmark (`bench_tracker_ops.py`, 640x480x3, 200 iters):** `push` p50 `114 us` / p95 `717 us`; `get_as_batch` p50 `20.4 us` / p95 `22.3 us`; `FramePipeline.process` p50 `6.0 ms` / p95 `8.8 ms`; `render_roi_zoom` p50 `450 us`; `combine_and_annotate` p50 `414 us`.
+- **Tests:** `Tracker/tests` — **53/53 OK** (0.54s); `model_benchmark/tests` — **32/32 OK** (0.30s); total **85/85 OK**; `tracker_ops` Release & Debug+ASan/UBSan (`-Werror`, 11/11 OK) green.
+- **Micro-benchmark (`bench_tracker_ops.py`, 640x480x3, 500 iters):** `push` p50 `160.3 us` / p95 `271.6 us`; `get_as_batch` p50 `21.9 us` / p95 `33.3 us`; `FramePipeline.process` p50 `6.14 ms` / p95 `8.13 ms`; `render_roi_zoom` p50 `492.9 us` / p95 `706.2 us`; `combine_and_annotate` p50 `436.3 us`.
 
 ---
 
 ## 2. Done / Changelog
 
+- **2026-12-24** — Completed Roadmap Item #1 (Aspect-Preserving Letterbox Capture & Consistent ROI Zoom):
+  - Updated `DEFAULT_FRAME_SIZE` to `(1280, 720)` and added `videoscale add-borders=true` + `pixel-aspect-ratio=1/1` in `Tracker/controller.py` capture pipelines so mismatched aspect ratios are letterboxed instead of stretched.
+  - Added reusable `LetterboxTransform` (`from_sizes`, `apply_image`, `map_box_to_dst`, `map_box_to_src`) in `Tracker/overlay.py` (re-exported in `Tracker/__init__.py`).
+  - Updated C++ `tracker_ops.render_roi_zoom` (`cpp/bindings/main_bindings.cpp`, `tracker_ops.pyi`) and Python fallback (`Tracker/overlay.py`) to preserve crop aspect ratio via letterbox padding (`INTER_AREA` downscale / `INTER_LINEAR` upscale), accept any Python sequence (`list` or `tuple`), and safely skip `None` track IDs with bit-exact PiP parity.
+  - Added 9 unit/regression tests in `Tracker/tests/test_controller.py` and `Tracker/tests/test_tracker_ops.py` (real GStreamer `add-borders=true` test, 16:9→640×640 circle aspect test, box round-trip, C++/Python PiP parity, tuple + `None` track IDs).
+  - Fixed 720p UDP H.264 stream artifacts / green bottom corruption in `Tracker/controller.py` and `video_monitor.sh`: forced `video/x-raw,format=I420` + `profile=main` (previously negotiated `Y444` High 4:4:4), switched `x264enc` to `speed-preset=veryfast bitrate=8000 key-int-max=<fps> vbv-buf-capacity=300`, `mtu=1400`, and added `buffer-size=2097152` + `rtpjitterbuffer` + `h264parse` to `video_monitor.sh`.
 - **2026-12-24** — Refreshed documentation (`README.md`, `docs/QUICKSTART.md`, `docs/MODEL_BENCHMARK.md`) for readability and accurate per-component run instructions (removed stale `VideoRecorder/`, HTML/GPU/Pareto benchmark references, and synced with current 76-test suite, CI, and CPU-focused `model_benchmark`).
 - **2026-12-23** — Added automated code verification & GitHub Actions CI:
   - Configured Ruff (`E`, `F`, `W`, `I`, `B`, `UP` + formatter) and Mypy (`Tracker`, `model_benchmark`, `MavLinkCTRL`, `tracker_ops.pyi`) in `pyproject.toml`; added `pymavlink`, `ruff`, and `mypy` to the `ci` dependency group.
@@ -39,10 +44,8 @@
 
 ## 3. Known Issues
 
-1. **Aspect-ratio distortion in GStreamer capture** — `Tracker/controller.py`: `_build_capture_pipeline_desc()` defaults to `(640, 640)` without `videoscale add-borders=true`, stretching 16:9 HD feeds into squares.
-2. **C++ `render_roi_zoom` input edge cases** — `cpp/bindings/main_bindings.cpp:45-118`: accepts only `py::list` (rejects `tuple`), and `t[6].cast<int>()` throws if track ID is `None`; crops are stretched to square instead of aspect-preserving letterbox.
-3. **Memory retention after `FrameRingBuffer::clear()`** — `cpp/src/FrameRingBuffer.cpp:27-34`: resets only `m_head` and `m_size`, keeping allocated `cv::Mat` slots until overwritten.
-4. **Unbounded wait loops in `MavLinkCTRL`** — `MavLinkCTRL/controller.py`: `_wait_mode`, `_wait_altitude`, `_wait_location`, `wait_gps_fix`, and `smart_patrol` lack overall timeouts/cancellation.
+1. **Memory retention after `FrameRingBuffer::clear()`** — `cpp/src/FrameRingBuffer.cpp:27-34`: resets only `m_head` and `m_size`, keeping allocated `cv::Mat` slots until overwritten.
+2. **Unbounded wait loops in `MavLinkCTRL`** — `MavLinkCTRL/controller.py`: `_wait_mode`, `_wait_altitude`, `_wait_location`, `wait_gps_fix`, and `smart_patrol` lack overall timeouts/cancellation.
 
 ---
 

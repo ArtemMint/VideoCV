@@ -19,12 +19,15 @@ import cv2
 import numpy as np
 
 from Tracker.controller import (
+    DEFAULT_FRAME_SIZE,
     PID,
     CameraTracker,
     Gst,
     InteractiveTracker,
     render_roi_zoom,
 )
+from Tracker.overlay import LetterboxTransform, _render_roi_zoom_python
+from Tracker.runtime import tracker_ops
 
 
 class PIDControllerTests(unittest.TestCase):
@@ -147,6 +150,119 @@ class RenderRoiZoomTests(unittest.TestCase):
         result = render_roi_zoom(self.frame, tracks, selected_track_id=3, zoom_size=80)
         np.testing.assert_array_equal(result, self.frame)
 
+    def test_non_square_crop_preserves_aspect_ratio(self) -> None:
+        # Wide 160x40 (4:1) bright patch in a dark frame
+        self.frame[40:80, 40:200] = (0, 200, 0)
+        tracks = [(40, 40, 200, 80, "truck", 0.9, 5)]
+        zoom_size = 100
+        result = render_roi_zoom(self.frame, tracks, selected_track_id=5, zoom_size=zoom_size)
+
+        px = 640 - zoom_size - 10
+        py = 480 - zoom_size - 10
+        pip = result[py : py + zoom_size, px : px + zoom_size]
+        # Inside the yellow border (thickness 3), top & bottom letterbox bars must be black.
+        # For 160x40 -> 100x25, pad_y = (100 - 25) // 2 = 37.
+        np.testing.assert_array_equal(pip[10, 50], (0, 0, 0))
+        np.testing.assert_array_equal(pip[90, 50], (0, 0, 0))
+        # Center of the inset must contain the green target patch.
+        self.assertGreater(int(pip[50, 50, 1]), 150)
+
+    def test_cpp_and_python_fallback_bit_exact_parity(self) -> None:
+        if tracker_ops is None or not hasattr(tracker_ops, "render_roi_zoom"):
+            self.skipTest("tracker_ops extension not installed")
+
+        rng = np.random.default_rng(123)
+        textured = rng.integers(0, 255, size=(480, 640, 3), dtype=np.uint8)
+
+        # Test both upscaling (60x30 -> 100) and downscaling (240x120 -> 100) + tall crop (40x180)
+        cases = [
+            [(50, 50, 110, 80, "car", 0.9, 1)],
+            [(100, 100, 340, 220, "truck", 0.85, 2)],
+            [(200, 40, 240, 220, "person", 0.92, 3)],
+        ]
+        zoom_size = 100
+        px = 640 - zoom_size - 10
+        py = 480 - zoom_size - 10
+        for idx, tracks in enumerate(cases, start=1):
+            cpp_out = tracker_ops.render_roi_zoom(textured, tracks, idx, zoom_size)
+            py_out = _render_roi_zoom_python(textured, tracks, idx, zoom_size)
+            # The letterboxed PiP inset and yellow border must be bit-for-bit identical.
+            np.testing.assert_array_equal(
+                cpp_out[py : py + zoom_size, px : px + zoom_size],
+                py_out[py : py + zoom_size, px : px + zoom_size],
+            )
+            # Outside the ZOOM label strip above the PiP, every pixel must be identical.
+            np.testing.assert_array_equal(cpp_out[: py - 25], py_out[: py - 25])
+            np.testing.assert_array_equal(cpp_out[:, :px], py_out[:, :px])
+            # Full-frame PSNR stays high even across different system vs. pip OpenCV font AA.
+            mse = float(np.mean((cpp_out.astype(np.float64) - py_out.astype(np.float64)) ** 2))
+            if mse > 0:
+                psnr = 10.0 * np.log10((255.0**2) / mse)
+                self.assertGreater(psnr, 30.0)
+
+    def test_tuple_tracks_and_none_track_id_handled(self) -> None:
+        self.frame[20:80, 30:150] = (200, 100, 50)
+        tracks: tuple[tuple[int, int, int, int, str, float, int | None], ...] = (
+            (10, 10, 40, 40, "car", 0.7, None),
+            (30, 20, 150, 80, "truck", 0.9, 9),
+        )
+        zoom_size = 100
+        px = 640 - zoom_size - 10
+        py = 480 - zoom_size - 10
+        py_out = _render_roi_zoom_python(
+            self.frame, tracks, selected_track_id=9, zoom_size=zoom_size
+        )
+        result = render_roi_zoom(self.frame, tracks, selected_track_id=9, zoom_size=zoom_size)
+        np.testing.assert_array_equal(
+            result[py : py + zoom_size, px : px + zoom_size],
+            py_out[py : py + zoom_size, px : px + zoom_size],
+        )
+
+
+class LetterboxTransformTests(unittest.TestCase):
+    """Tests for aspect-preserving LetterboxTransform geometry and box mapping."""
+
+    def test_16_9_to_square_preserves_circle_aspect(self) -> None:
+        src = np.zeros((720, 1280, 3), dtype=np.uint8)
+        cv2.circle(src, (640, 360), 120, (255, 255, 255), -1)
+
+        tf = LetterboxTransform.from_sizes((1280, 720), (640, 640))
+        self.assertAlmostEqual(tf.scale, 0.5)
+        self.assertEqual((tf.new_w, tf.new_h), (640, 360))
+        self.assertEqual((tf.pad_x, tf.pad_y), (0, 140))
+
+        dst = tf.apply_image(src)
+        self.assertEqual(dst.shape, (640, 640, 3))
+        # Top and bottom letterbox bands must remain black
+        self.assertEqual(int(dst[:140].max()), 0)
+        self.assertEqual(int(dst[500:].max()), 0)
+
+        # Circle must remain circular (aspect ratio preserved within 1 px)
+        ys, xs = np.nonzero(dst[:, :, 0] > 128)
+        circle_w = int(xs.max() - xs.min() + 1)
+        circle_h = int(ys.max() - ys.min() + 1)
+        self.assertLessEqual(abs(circle_w - circle_h), 1)
+
+    def test_box_mapping_roundtrip_and_clipping(self) -> None:
+        tf = LetterboxTransform.from_sizes((1280, 720), (640, 640))
+        src_box = (120.0, 80.0, 440.0, 300.0)
+        dst_box = tf.map_box_to_dst(src_box)
+        self.assertEqual(dst_box, (60.0, 180.0, 220.0, 290.0))
+
+        recovered = tf.map_box_to_src(dst_box)
+        for a, b in zip(src_box, recovered, strict=True):
+            self.assertAlmostEqual(a, b, places=6)
+
+        # Coordinates inside the black padding clamp to [0, src_w/src_h] when clip=True
+        clamped = tf.map_box_to_src((-10.0, 10.0, 700.0, 630.0), clip=True)
+        self.assertEqual(clamped, (0.0, 0.0, 1280.0, 720.0))
+
+    def test_invalid_dimensions_raise(self) -> None:
+        with self.assertRaises(ValueError):
+            LetterboxTransform.from_sizes((0, 720), (640, 640))
+        with self.assertRaises(ValueError):
+            LetterboxTransform.from_sizes((1280, 720), (640, -1))
+
 
 class InteractiveTrackerTests(unittest.TestCase):
     """Tests for InteractiveTracker."""
@@ -192,11 +308,18 @@ class InteractiveTrackerTests(unittest.TestCase):
 class CameraTrackerTests(unittest.TestCase):
     """Tests for CameraTracker."""
 
+    def test_default_frame_size_is_hd(self) -> None:
+        width, height = DEFAULT_FRAME_SIZE
+        self.assertGreaterEqual(width, 1280)
+        self.assertGreaterEqual(height, 720)
+        self.assertEqual(width * 9, height * 16)
+
     def test_capture_pipeline_descriptions(self) -> None:
         # V4L2 device
         desc_v4l2 = CameraTracker._build_capture_pipeline_desc("/dev/video0", (640, 480))
         self.assertIn("v4l2src device=/dev/video0", desc_v4l2)
-        self.assertIn("width=640,height=480", desc_v4l2)
+        self.assertIn("videoscale add-borders=true", desc_v4l2)
+        self.assertIn("width=640,height=480,pixel-aspect-ratio=1/1", desc_v4l2)
         self.assertIn("appsink name=sink", desc_v4l2)
 
         # File path
@@ -205,19 +328,57 @@ class CameraTrackerTests(unittest.TestCase):
         )
         self.assertIn("filesrc", desc_file)
         self.assertIn("decodebin", desc_file)
-        self.assertIn("width=1280,height=720", desc_file)
+        self.assertIn("videoscale add-borders=true", desc_file)
+        self.assertIn("width=1280,height=720,pixel-aspect-ratio=1/1", desc_file)
 
         # Custom pipeline with '!'
         custom = "videotestsrc ! appsink name=sink"
         desc_custom = CameraTracker._build_capture_pipeline_desc(custom, (640, 480))
         self.assertEqual(desc_custom, custom)
 
+    def test_gstreamer_videoscale_add_borders_preserves_aspect_ratio(self) -> None:
+        # Scale a 16:9 solid white source into a 160x160 square with add-borders=true.
+        # Expected active height = 90, so top & bottom 35 px bands must be black.
+        pipe_str = (
+            "videotestsrc pattern=white num-buffers=2 "
+            "! video/x-raw,format=BGR,width=320,height=180,pixel-aspect-ratio=1/1 "
+            "! videoscale add-borders=true "
+            "! video/x-raw,format=BGR,width=160,height=160,pixel-aspect-ratio=1/1 "
+            "! appsink name=sink emit-signals=true max-buffers=1 drop=true"
+        )
+        tracker = CameraTracker(
+            host="127.0.0.1",
+            port=5000,
+            device=pipe_str,
+            frame_size=(160, 160),
+            model=MagicMock(),
+        )
+        with tracker:
+            for _ in range(50):
+                if tracker.latest_frame is not None:
+                    break
+                time.sleep(0.02)
+
+        latest = tracker.latest_frame
+        self.assertIsNotNone(latest)
+        assert latest is not None
+        self.assertEqual(latest.shape, (160, 160, 3))
+        # Top and bottom letterbox bars are black; center band is white.
+        self.assertEqual(int(latest[:30].max()), 0)
+        self.assertEqual(int(latest[130:].max()), 0)
+        self.assertGreater(int(latest[80, 80, 0]), 200)
+
     def test_send_pipeline_description(self) -> None:
         desc_send = CameraTracker._build_send_pipeline_desc("127.0.0.1", 5005, (640, 480), 30)
         self.assertIn("appsrc name=src", desc_send)
         self.assertIn("width=640,height=480,framerate=30/1", desc_send)
+        self.assertIn("video/x-raw,format=I420", desc_send)
         self.assertIn("x264enc", desc_send)
+        self.assertIn("speed-preset=veryfast", desc_send)
+        self.assertIn("key-int-max=30", desc_send)
+        self.assertIn("video/x-h264,profile=main", desc_send)
         self.assertIn("rtph264pay", desc_send)
+        self.assertIn("mtu=1400", desc_send)
         self.assertIn("udpsink host=127.0.0.1 port=5005", desc_send)
 
     def test_telemetry_isolation(self) -> None:

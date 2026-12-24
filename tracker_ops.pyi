@@ -4,6 +4,7 @@ High-performance C++ helper operations for CameraTracker
 
 from __future__ import annotations
 
+import collections.abc
 import typing
 
 import numpy
@@ -40,7 +41,7 @@ def combine_and_annotate(
 ) -> numpy.typing.NDArray[numpy.uint8]: ...
 def render_roi_zoom(
     frame: typing.Annotated[numpy.typing.ArrayLike, numpy.uint8],
-    tracks: list[typing.Any],
+    tracks: collections.abc.Sequence[typing.Any],
     selected_track_id: int,
     zoom_size: int = 180,
 ) -> numpy.typing.NDArray[numpy.uint8]: ...

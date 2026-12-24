@@ -20,12 +20,12 @@ from .runtime import GLib, Gst
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_FRAME_SIZE: tuple[int, int] = (640, 640)
+DEFAULT_FRAME_SIZE: tuple[int, int] = (1920, 1080)
 DEFAULT_FPS: int = 30
-DEFAULT_IMGSZ: int = 640
+DEFAULT_IMGSZ: int = 480
 DEFAULT_MODEL_PATH: str = "models/yolo26n_visdrone_openvino_model"
-DEFAULT_VIDEO_PATH: str = "image_processing_examples/files/drone-video.mp4"
-FALLBACK_VIDEO_PATH: str = "media/drone.mp4"
+DEFAULT_VIDEO_PATH: str = "media/drone.mp4"
+FALLBACK_VIDEO_PATH: str = "image_processing_examples/files/drone-video.mp4"
 
 
 class CameraTracker:
@@ -46,12 +46,12 @@ class CameraTracker:
         self,
         host: str,
         port: int = 5000,
-        device: str | None = "/dev/video0",
+        device: str | None = None,  # /dev/video0
         frame_size: tuple[int, int] = DEFAULT_FRAME_SIZE,
         fps: int = DEFAULT_FPS,
         model: Any = None,
         tracker_config: str = "bytetrack.yaml",
-        conf: float = 0.4,
+        conf: float = 0.1,
         iou: float = 0.5,
         imgsz: int = DEFAULT_IMGSZ,
         infer_device: str = "CPU",
@@ -129,8 +129,8 @@ class CameraTracker:
             return (
                 f"v4l2src device={device} "
                 f"! videoconvert "
-                f"! videoscale "
-                f"! video/x-raw,format=BGR,width={width},height={height} "
+                f"! videoscale add-borders=true "
+                f"! video/x-raw,format=BGR,width={width},height={height},pixel-aspect-ratio=1/1 "
                 f"! appsink name=sink emit-signals=true sync=false max-buffers=1 drop=true"
             )
 
@@ -145,8 +145,8 @@ class CameraTracker:
             f'filesrc location="{location}" '
             f"! decodebin "
             f"! videoconvert "
-            f"! videoscale "
-            f"! video/x-raw,format=BGR,width={width},height={height} "
+            f"! videoscale add-borders=true "
+            f"! video/x-raw,format=BGR,width={width},height={height},pixel-aspect-ratio=1/1 "
             f"! appsink name=sink emit-signals=true sync=true max-buffers=1 drop=true"
         )
 
@@ -160,8 +160,11 @@ class CameraTracker:
             f"appsrc name=src format=time is-live=true max-bytes=0 block=false "
             f"caps=video/x-raw,format=BGR,width={width},height={height},framerate={fps}/1 "
             f"! videoconvert "
-            f"! x264enc tune=zerolatency bitrate=5000 speed-preset=ultrafast "
-            f"! rtph264pay config-interval=1 pt=96 "
+            f"! video/x-raw,format=I420 "
+            f"! x264enc tune=zerolatency speed-preset=veryfast bitrate=8000 "
+            f"key-int-max={fps} vbv-buf-capacity=300 "
+            f"! video/x-h264,profile=main "
+            f"! rtph264pay config-interval=1 pt=96 mtu=1400 "
             f"! udpsink host={host} port={port} sync=false"
         )
 

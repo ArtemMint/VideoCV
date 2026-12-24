@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import cv2
@@ -17,16 +19,107 @@ logger = logging.getLogger(__name__)
 Track = tuple[int, int, int, int, str, float, int]
 
 
+@dataclass(frozen=True, slots=True)
+class LetterboxTransform:
+    """Aspect-preserving resize + symmetric padding parameters between source and target frames."""
+
+    src_w: int
+    src_h: int
+    dst_w: int
+    dst_h: int
+    scale: float
+    new_w: int
+    new_h: int
+    pad_x: int
+    pad_y: int
+
+    @classmethod
+    def from_sizes(cls, src_wh: tuple[int, int], dst_wh: tuple[int, int]) -> LetterboxTransform:
+        """Compute scale and integer symmetric padding to fit ``src_wh`` into ``dst_wh``."""
+        src_w, src_h = src_wh
+        dst_w, dst_h = dst_wh
+        if src_w <= 0 or src_h <= 0 or dst_w <= 0 or dst_h <= 0:
+            raise ValueError("Source and destination dimensions must be positive")
+
+        scale = min(dst_w / src_w, dst_h / src_h)
+        new_w = max(1, min(dst_w, int(math.floor(src_w * scale + 0.5))))
+        new_h = max(1, min(dst_h, int(math.floor(src_h * scale + 0.5))))
+        pad_x = (dst_w - new_w) // 2
+        pad_y = (dst_h - new_h) // 2
+        return cls(
+            src_w=src_w,
+            src_h=src_h,
+            dst_w=dst_w,
+            dst_h=dst_h,
+            scale=scale,
+            new_w=new_w,
+            new_h=new_h,
+            pad_x=pad_x,
+            pad_y=pad_y,
+        )
+
+    def apply_image(
+        self,
+        image: np.ndarray,
+        border_value: tuple[int, int, int] = (0, 0, 0),
+    ) -> np.ndarray:
+        """Resize ``image`` with aspect ratio preserved and center it on a padded canvas."""
+        interp = cv2.INTER_AREA if self.scale < 1.0 else cv2.INTER_LINEAR
+        resized = cv2.resize(image, (self.new_w, self.new_h), interpolation=interp)
+        if image.ndim == 2:
+            canvas = np.full((self.dst_h, self.dst_w), border_value[0], dtype=image.dtype)
+        else:
+            canvas = np.full(
+                (self.dst_h, self.dst_w, image.shape[2]),
+                border_value[: image.shape[2]],
+                dtype=image.dtype,
+            )
+        canvas[self.pad_y : self.pad_y + self.new_h, self.pad_x : self.pad_x + self.new_w] = resized
+        return canvas
+
+    def map_box_to_dst(
+        self, box: tuple[float, float, float, float]
+    ) -> tuple[float, float, float, float]:
+        """Project ``(x1, y1, x2, y2)`` from source pixels into letterboxed destination pixels."""
+        x1, y1, x2, y2 = box
+        return (
+            x1 * self.scale + self.pad_x,
+            y1 * self.scale + self.pad_y,
+            x2 * self.scale + self.pad_x,
+            y2 * self.scale + self.pad_y,
+        )
+
+    def map_box_to_src(
+        self,
+        box: tuple[float, float, float, float],
+        *,
+        clip: bool = True,
+    ) -> tuple[float, float, float, float]:
+        """Project ``(x1, y1, x2, y2)`` from letterboxed destination pixels back to source pixels."""
+        x1, y1, x2, y2 = box
+        sx1 = (x1 - self.pad_x) / self.scale
+        sy1 = (y1 - self.pad_y) / self.scale
+        sx2 = (x2 - self.pad_x) / self.scale
+        sy2 = (y2 - self.pad_y) / self.scale
+        if clip:
+            sx1 = max(0.0, min(float(self.src_w), sx1))
+            sy1 = max(0.0, min(float(self.src_h), sy1))
+            sx2 = max(0.0, min(float(self.src_w), sx2))
+            sy2 = max(0.0, min(float(self.src_h), sy2))
+        return (sx1, sy1, sx2, sy2)
+
+
 def render_roi_zoom(
     frame: np.ndarray,
-    tracks: Sequence[Track],
+    tracks: Sequence[tuple[int, int, int, int, str, float, int | None]],
     selected_track_id: int,
     zoom_size: int = 180,
 ) -> np.ndarray:
-    """Render a bottom-right picture-in-picture (PiP) zoom of ``selected_track_id``.
+    """Render an aspect-preserving bottom-right PiP zoom of ``selected_track_id``.
 
     Delegates to C++ ``tracker_ops.render_roi_zoom`` when installed and falls
-    back to an equivalent OpenCV implementation using ``cv2.INTER_LINEAR``.
+    back to an equivalent OpenCV implementation using ``LetterboxTransform``
+    (``cv2.INTER_AREA`` when downscaling, ``cv2.INTER_LINEAR`` when upscaling).
 
     Args:
         frame: Input BGR ``uint8`` image.
@@ -39,18 +132,28 @@ def render_roi_zoom(
     """
     if tracker_ops is not None and hasattr(tracker_ops, "render_roi_zoom"):
         try:
-            return tracker_ops.render_roi_zoom(frame, list(tracks), selected_track_id, zoom_size)
+            return tracker_ops.render_roi_zoom(frame, tracks, selected_track_id, zoom_size)
         except Exception:
             pass
 
+    return _render_roi_zoom_python(frame, tracks, selected_track_id, zoom_size)
+
+
+def _render_roi_zoom_python(
+    frame: np.ndarray,
+    tracks: Sequence[tuple[int, int, int, int, str, float, int | None]],
+    selected_track_id: int,
+    zoom_size: int = 180,
+) -> np.ndarray:
+    """Pure-Python OpenCV fallback for ``render_roi_zoom`` matching C++ output."""
     output = frame.copy()
     if selected_track_id < 0 or zoom_size <= 0 or not tracks:
         return output
 
     crop_coords: tuple[int, int, int, int] | None = None
     for track in tracks:
-        if len(track) >= 7 and track[6] == selected_track_id:
-            crop_coords = (track[0], track[1], track[2], track[3])
+        if len(track) >= 7 and track[6] is not None and track[6] == selected_track_id:
+            crop_coords = (int(track[0]), int(track[1]), int(track[2]), int(track[3]))
             break
 
     if crop_coords is None:
@@ -70,8 +173,8 @@ def render_roi_zoom(
     if cropped.size == 0:
         return output
 
-    # Use INTER_LINEAR to match C++ tracker_ops.render_roi_zoom behavior.
-    resized_crop = cv2.resize(cropped, (zoom_size, zoom_size), interpolation=cv2.INTER_LINEAR)
+    transform = LetterboxTransform.from_sizes((cx2 - cx1, cy2 - cy1), (zoom_size, zoom_size))
+    resized_crop = transform.apply_image(cropped)
     cv2.rectangle(resized_crop, (0, 0), (zoom_size - 1, zoom_size - 1), (0, 255, 255), 3)
 
     px = w - zoom_size - 10

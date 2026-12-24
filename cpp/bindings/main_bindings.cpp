@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -45,7 +46,7 @@ py::array_t<uint8_t> combine_and_annotate(
 
 py::array_t<uint8_t> render_roi_zoom(
     const py::array_t<uint8_t>& frame_arr,
-    const py::list& tracks_list,
+    const py::sequence& tracks_seq,
     int selected_track_id,
     int zoom_size = 180)
 {
@@ -59,16 +60,16 @@ py::array_t<uint8_t> render_roi_zoom(
     int crop_x1 = 0, crop_y1 = 0, crop_x2 = 0, crop_y2 = 0;
 
     // Extract track coordinates while holding the GIL; py::object must not be touched after release.
-    if (selected_track_id >= 0 && !tracks_list.empty())
+    if (selected_track_id >= 0 && py::len(tracks_seq) > 0)
     {
-        for (const auto& item : tracks_list)
+        for (const auto& item : tracks_seq)
         {
             if (!py::isinstance<py::sequence>(item))
             {
                 continue;
             }
             auto t = item.cast<py::sequence>();
-            if (t.size() < 7)
+            if (t.size() < 7 || t[6].is_none() || !py::isinstance<py::int_>(t[6]))
             {
                 continue;
             }
@@ -99,16 +100,37 @@ py::array_t<uint8_t> render_roi_zoom(
 
             if (crop_x2 > crop_x1 && crop_y2 > crop_y1)
             {
-                cv::Mat cropped = frame(cv::Rect(crop_x1, crop_y1, crop_x2 - crop_x1, crop_y2 - crop_y1));
-                cv::Mat resized_crop;
-                cv::resize(cropped, resized_crop, cv::Size(zoom_size, zoom_size), 0, 0, cv::INTER_LINEAR);
-                cv::rectangle(resized_crop, cv::Rect(0, 0, zoom_size - 1, zoom_size - 1), cv::Scalar(0, 255, 255), 3);
+                const int crop_w = crop_x2 - crop_x1;
+                const int crop_h = crop_y2 - crop_y1;
+                cv::Mat cropped = frame(cv::Rect(crop_x1, crop_y1, crop_w, crop_h));
+
+                // Aspect-preserving letterbox resize into a square zoom_size x zoom_size canvas.
+                const double scale = std::min(
+                    static_cast<double>(zoom_size) / static_cast<double>(crop_w),
+                    static_cast<double>(zoom_size) / static_cast<double>(crop_h));
+                const int new_w = std::clamp(static_cast<int>(std::floor(crop_w * scale + 0.5)), 1, zoom_size);
+                const int new_h = std::clamp(static_cast<int>(std::floor(crop_h * scale + 0.5)), 1, zoom_size);
+                const int pad_x = (zoom_size - new_w) / 2;
+                const int pad_y = (zoom_size - new_h) / 2;
+                const int interp = (scale < 1.0) ? cv::INTER_AREA : cv::INTER_LINEAR;
+
+                cv::Mat resized;
+                cv::resize(cropped, resized, cv::Size(new_w, new_h), 0, 0, interp);
+
+                cv::Mat canvas = cv::Mat::zeros(zoom_size, zoom_size, frame.type());
+                resized.copyTo(canvas(cv::Rect(pad_x, pad_y, new_w, new_h)));
+                cv::rectangle(
+                    canvas,
+                    cv::Point(0, 0),
+                    cv::Point(zoom_size - 1, zoom_size - 1),
+                    cv::Scalar(0, 255, 255),
+                    3);
 
                 const int px = frame.cols - zoom_size - 10;
                 const int py = frame.rows - zoom_size - 10;
                 if (px >= 0 && py >= 0)
                 {
-                    resized_crop.copyTo(output(cv::Rect(px, py, zoom_size, zoom_size)));
+                    canvas.copyTo(output(cv::Rect(px, py, zoom_size, zoom_size)));
                     const std::string label = "ZOOM #" + std::to_string(selected_track_id);
                     cv::putText(output, label, cv::Point(px + 5, std::max(15, py - 8)),
                                 cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 255, 255), 2, cv::LINE_AA);

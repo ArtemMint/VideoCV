@@ -126,6 +126,23 @@ class HelperOpsTests(unittest.TestCase):
         self.assertEqual(out.shape, frame.shape)
         self.assertFalse(np.array_equal(out, frame))
 
+    def test_render_roi_zoom_accepts_tuple_skips_none_and_preserves_aspect(self) -> None:
+        frame = np.zeros((300, 300, 3), dtype=np.uint8)
+        frame[40:80, 40:160] = (0, 220, 0)  # 120x40 (3:1) wide ROI
+        tracks = (
+            (10, 10, 30, 30, "car", 0.8, None),
+            (40, 40, 160, 80, "truck", 0.95, 7),
+        )
+        zoom_size = 90
+        out = tracker_ops.render_roi_zoom(frame, tracks, 7, zoom_size)
+        px = 300 - zoom_size - 10
+        py = 300 - zoom_size - 10
+        pip = out[py : py + zoom_size, px : px + zoom_size]
+        # 120x40 scaled into 90x90 -> 90x30 with pad_y=30; top/bottom letterbox bars stay black
+        np.testing.assert_array_equal(pip[10, 45], (0, 0, 0))
+        np.testing.assert_array_equal(pip[80, 45], (0, 0, 0))
+        self.assertGreater(int(pip[45, 45, 1]), 150)
+
     def test_combine_and_annotate_cpp(self) -> None:
         f1 = np.zeros((240, 320, 3), dtype=np.uint8)
         f2 = np.full((240, 320, 3), 128, dtype=np.uint8)
